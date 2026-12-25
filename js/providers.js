@@ -1,0 +1,289 @@
+// Общение с сервисами ИИ. Ключи никуда не уходят, кроме самого сервиса.
+
+export const PRESETS = {
+  deepseek: {
+    label: 'DeepSeek',
+    base: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+    hint: 'Ключ — на platform.deepseek.com',
+  },
+  opencode: {
+    label: 'OpenCode (Zen / Go)',
+    base: 'https://opencode.ai/zen/v1',
+    models: [],
+    hint: 'Нужен посредник: см. «Прокси» в настройках ключа',
+  },
+  openai: {
+    label: 'OpenAI',
+    base: 'https://api.openai.com/v1',
+    models: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini', 'o4-mini'],
+    hint: 'Ключ — на platform.openai.com',
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    base: 'https://openrouter.ai/api/v1',
+    models: ['deepseek/deepseek-chat', 'openai/gpt-4.1-mini', 'anthropic/claude-sonnet-4'],
+    hint: 'Один ключ — много моделей',
+  },
+  zai: {
+    label: 'Z.ai (GLM)',
+    base: 'https://api.z.ai/api/paas/v4',
+    models: ['glm-4.6', 'glm-4.5-air'],
+    hint: 'Нужен посредник: см. «Прокси»',
+  },
+  zhipu: {
+    label: 'Zhipu (bigmodel.cn)',
+    base: 'https://open.bigmodel.cn/api/paas/v4',
+    models: ['glm-4.6', 'glm-4.5-air'],
+    hint: 'Нужен посредник: см. «Прокси»',
+  },
+  custom: {
+    label: 'Свой OpenAI-совместимый API',
+    base: '',
+    models: [],
+    hint: 'Адрес вида https://…/v1',
+  },
+};
+
+export const IMAGE_PRESETS = {
+  pollinations: { label: 'Pollinations (бесплатно, без ключа)', kind: 'pollinations' },
+  openai: { label: 'OpenAI / совместимый (ключ)', kind: 'openai' },
+};
+
+export class ApiError extends Error {
+  constructor(message, status, detail) {
+    super(message);
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
+export function keyLabel(k) {
+  if (!k) return 'ключ не выбран';
+  return k.name || PRESETS[k.provider]?.label || 'ключ';
+}
+
+function joinURL(base, path) {
+  const b = String(base || '').replace(/\/+$/, '');
+  if (b.endsWith(path)) return b;
+  return b + path;
+}
+
+function withProxy(key, url) {
+  if (!key.proxy) return url;
+  const p = key.proxy.replace(/\/+$/, '');
+  return `${p}?url=${encodeURIComponent(url)}`;
+}
+
+function authHeaders(key) {
+  const h = { 'Content-Type': 'application/json' };
+  if (key.apiKey) h.Authorization = 'Bearer ' + key.apiKey;
+  if (key.provider === 'openrouter') {
+    h['HTTP-Referer'] = location.origin;
+    h['X-Title'] = 'Круг';
+  }
+  return h;
+}
+
+async function readError(res) {
+  let text = '';
+  try {
+    text = await res.text();
+    const j = JSON.parse(text);
+    const msg =
+      j?.error?.message || j?.message || j?.error?.code || (typeof j?.error === 'string' ? j.error : '');
+    if (msg) text = msg;
+  } catch {}
+  return text.slice(0, 400);
+}
+
+function humanError(e, key) {
+  if (e?.name === 'AbortError') return 'Остановлено.';
+  const st = e?.status;
+  if (st === 401 || st === 403)
+    return `Сервис не принял ключ («${key?.name || 'ключ'}»). Проверьте ключ в настройках.`;
+  if (st === 404) return `Сервис не нашёл адрес или модель. Проверьте адрес API и название модели.`;
+  if (st === 402) return 'На счету сервиса закончились средства.';
+  if (st === 429) return 'Слишком много запросов или закончилась квота. Подождите немного.';
+  if (st >= 500) return 'Сервис временно недоступен. Попробуйте ещё раз.';
+  if (e?.message?.includes('Failed to fetch') || e?.name === 'TypeError')
+    return 'Не удалось связаться с сервисом. Проверьте интернет или включите посредника (прокси) для этого ключа.';
+  return e?.message || 'Неизвестная ошибка';
+}
+
+function extractDelta(j) {
+  const ch = j?.choices?.[0] || {};
+  const d = ch.delta || ch.message || {};
+  return {
+    content: d.content ?? ch.text ?? '',
+    reasoning: d.reasoning_content ?? d.reasoning ?? '',
+    finish: ch.finish_reason || null,
+  };
+}
+
+async function streamRequest({ key, messages, signal, onDelta }) {
+  const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
+  const body = { model: key.model, messages, stream: true };
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: authHeaders(key),
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new ApiError(humanError(e, key));
+  }
+  if (!res.ok) {
+    const detail = await readError(res);
+    throw new ApiError(humanError({ status: res.status, message: detail }, key), res.status, detail);
+  }
+
+  const ct = res.headers.get('content-type') || '';
+  let content = '';
+  let reasoning = '';
+
+  if (!res.body || ct.includes('application/json')) {
+    const j = await res.json().catch(() => null);
+    if (j?.error) throw new ApiError(j.error.message || 'Ошибка сервиса', res.status, j.error.message);
+    const d = extractDelta(j);
+    content = d.content || '';
+    reasoning = d.reasoning || '';
+    onDelta?.({ content, reasoning });
+    return { content, reasoning };
+  }
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let doneFlag = false;
+  while (!doneFlag) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      let line = buf.slice(0, nl).replace(/\r$/, '');
+      buf = buf.slice(nl + 1);
+      if (!line || line.startsWith(':')) continue;
+      if (!line.startsWith('data:')) continue;
+      const data = line.slice(5).trim();
+      if (data === '[DONE]') {
+        doneFlag = true;
+        break;
+      }
+      try {
+        const j = JSON.parse(data);
+        if (j?.error) throw new ApiError(j.error.message || 'Ошибка сервиса', null, j.error.message);
+        const d = extractDelta(j);
+        if (d.content) {
+          content += d.content;
+          onDelta?.({ content: d.content, reasoning: '' });
+        }
+        if (d.reasoning) {
+          reasoning += d.reasoning;
+          onDelta?.({ content: '', reasoning: d.reasoning });
+        }
+      } catch (err) {
+        if (err instanceof ApiError) throw err;
+      }
+    }
+  }
+  return { content, reasoning };
+}
+
+export async function streamChat(opts) {
+  return streamRequest(opts);
+}
+
+export async function chatOnce({ key, messages, signal }) {
+  let content = '';
+  let reasoning = '';
+  const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
+  const body = { model: key.model, messages, stream: false };
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: authHeaders(key),
+      body: JSON.stringify(body),
+      signal,
+    });
+  } catch (e) {
+    if (e.name === 'AbortError') throw e;
+    throw new ApiError(humanError(e, key));
+  }
+  if (!res.ok) {
+    const detail = await readError(res);
+    throw new ApiError(humanError({ status: res.status, message: detail }, key), res.status, detail);
+  }
+  const j = await res.json().catch(() => null);
+  if (j?.error) throw new ApiError(j.error.message || 'Ошибка сервиса', res.status);
+  const d = extractDelta(j);
+  return { content: d.content || '', reasoning: d.reasoning || '' };
+}
+
+export async function listModels(key) {
+  const url = withProxy(key, joinURL(key.baseUrl, '/models'));
+  const res = await fetch(url, { headers: authHeaders(key) });
+  if (!res.ok) throw new ApiError(humanError({ status: res.status }, key), res.status);
+  const j = await res.json();
+  const arr = j?.data || j?.models || [];
+  return arr.map((m) => m.id || m.name).filter(Boolean).sort();
+}
+
+export async function testKey(key) {
+  try {
+    const models = await listModels(key);
+    if (models.length) return { ok: true, msg: `Связь есть. Моделей доступно: ${models.length}`, models };
+  } catch (e) {
+    if (e.status && e.status !== 404) throw e;
+  }
+  const r = await chatOnce({ key, messages: [{ role: 'user', content: 'Скажи одно слово: привет' }] });
+  if (!r.content) throw new ApiError('Сервис ответил пустым сообщением.');
+  return { ok: true, msg: 'Связь есть, модель ответила.', models: [] };
+}
+
+// ---------- Картинки ----------
+export async function generateImage({ provider, key, prompt, size = 1024, seed }) {
+  if (provider === 'pollinations') {
+    const s = seed || Math.floor(Math.random() * 1e9);
+    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${size}&height=${size}&nologo=true&seed=${s}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new ApiError('Не удалось сгенерировать картинку (' + res.status + ')', res.status);
+    return await res.blob();
+  }
+  // OpenAI-совместимый
+  const url = withProxy(key, joinURL(key.baseUrl, '/images/generations'));
+  const body = {
+    model: key.model || 'gpt-image-1',
+    prompt,
+    size: `${size}x${size}`,
+    n: 1,
+  };
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: authHeaders(key),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const detail = await readError(res);
+    throw new ApiError(humanError({ status: res.status, message: detail }, key), res.status, detail);
+  }
+  const j = await res.json();
+  const item = j?.data?.[0];
+  if (item?.b64_json) {
+    const bin = atob(item.b64_json);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    return new Blob([arr], { type: 'image/png' });
+  }
+  if (item?.url) {
+    const r = await fetch(item.url);
+    if (!r.ok) throw new ApiError('Картинка создана, но не скачалась.');
+    return await r.blob();
+  }
+  throw new ApiError('Сервис не вернул картинку.');
+}
