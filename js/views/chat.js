@@ -307,15 +307,15 @@ async function messageAction(e, chatId) {
     toast('Скопировано');
   }
   if (act === 'edit') {
-    const text = await promptDlg('Изменить сообщение', { value: msg.content, multiline: true });
+    // Правка меняет только текст этого сообщения. Никакой перегенерации
+    // и никаких изменений в следующих сообщениях быть не должно.
+    const text = await promptDlg('Изменить сообщение', {
+      value: msg.content,
+      multiline: true,
+      hint: 'Изменится только текст этого сообщения — ответы ИИ и остальные сообщения не изменятся.',
+    });
     if (text == null) return;
     await updateMessage(id, chatId, { content: text, error: null });
-    if (msg.role === 'user') {
-      const list = messagesOf(chatId);
-      const i = list.findIndex((m) => m.id === id);
-      const next = list[i + 1];
-      if (next && next.role === 'assistant') await regenerateInPlace(next, chatId);
-    }
   }
   if (act === 'regen') await regenerateWithDialog(msg, chatId);
   if (act === 'del') {
