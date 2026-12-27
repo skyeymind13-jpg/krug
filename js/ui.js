@@ -76,9 +76,31 @@ export function openModal({ title = '', body = '', footer = '', size = 'md', onC
   document.getElementById('modal-root').appendChild(overlay);
   requestAnimationFrame(() => overlay.classList.add('in'));
 
+  // Экранная клавиатура телефона уменьшает visualViewport, а не layout viewport.
+  // Подгоняем окно под видимую область, чтобы кнопки не уезжали под клавиатуру.
+  const vv = window.visualViewport;
+  const fitViewport = () => {
+    if (!vv) return;
+    overlay.style.top = vv.offsetTop + 'px';
+    overlay.style.height = vv.height + 'px';
+    overlay.style.bottom = 'auto';
+    overlay.style.setProperty('--vvh', vv.height + 'px');
+  };
+  fitViewport();
+  if (vv) {
+    vv.addEventListener('resize', fitViewport);
+    vv.addEventListener('scroll', fitViewport);
+  }
+  window.addEventListener('resize', fitViewport);
+
   const close = () => {
     overlay.classList.remove('in');
     setTimeout(() => overlay.remove(), 180);
+    if (vv) {
+      vv.removeEventListener('resize', fitViewport);
+      vv.removeEventListener('scroll', fitViewport);
+    }
+    window.removeEventListener('resize', fitViewport);
     onClose?.();
     document.removeEventListener('keydown', onKey);
   };
@@ -149,7 +171,16 @@ export function promptDlg(
     m.el.querySelector('[data-no]').onclick = () => {
       if (settle(null)) m.close();
     };
-    m.el.querySelector('[data-yes]').onclick = done;
+    const yesBtn = m.el.querySelector('[data-yes]');
+    yesBtn.onclick = done;
+    // На сенсорном экране сохраняем по касанию ещё до того, как закроется
+    // экранная клавиатура и кнопка может сдвинуться под пальцем.
+    yesBtn.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse') return;
+      e.preventDefault();
+      input.blur();
+      done();
+    });
     if (!multiline)
       input.onkeydown = (e) => {
         if (e.key === 'Enter') done();

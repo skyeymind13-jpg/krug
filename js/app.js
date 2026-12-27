@@ -96,7 +96,19 @@ async function start() {
   });
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('SW', e));
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    // Если новая версия уже установилась, старая открытая вкладка не должна
+    // продолжать работать на старом JS — перезагружаем её один раз.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      location.reload();
+    });
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => reg.update().catch(() => {}))
+      .catch((e) => console.warn('SW', e));
   }
 
   window.addEventListener('beforeinstallprompt', (e) => {
