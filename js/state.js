@@ -273,32 +273,7 @@ export async function createBranchChat(parentId, beforeMessageId) {
     newChainId = copy.id;
   }
 
-  // Картинки копируем, чтобы удаление родителя или его сообщений не ломало ветку.
-  const imageMap = new Map();
-  for (const m of prefix) {
-    const ids = new Set(m.images || []);
-    for (const t of m.trace || []) if (t?.imageId) ids.add(t.imageId);
-    for (const oldId of ids) {
-      if (imageMap.has(oldId)) continue;
-      const img = await db.get('images', oldId);
-      if (!img) continue;
-      const copyId = uid('img_');
-      await db.put('images', { ...img, id: copyId });
-      imageMap.set(oldId, copyId);
-    }
-  }
-
-  const msgs = prefix.map((m) => {
-    const rec = { ...clone(m), id: uid('m_'), chatId: newId };
-    if (Array.isArray(rec.images)) {
-      rec.images = rec.images.map((oldId) => imageMap.get(oldId)).filter(Boolean);
-    }
-    if (Array.isArray(rec.trace)) {
-      rec.trace = rec.trace.map((t) => (t?.imageId ? { ...t, imageId: imageMap.get(t.imageId) || null } : t));
-    }
-    return rec;
-  });
-
+  const msgs = await copyMessagesForNewChat(prefix, newId);
   const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
   const newChat = {
     ...parent,
@@ -312,8 +287,79 @@ export async function createBranchChat(parentId, beforeMessageId) {
     updatedAt: now,
     preview: (lastUser?.content || '').slice(0, 120),
   };
-  for (const m of msgs) await db.put('messages', m);
   S.messages.set(newId, msgs);
+  await saveChat(newChat);
+  if (msgs.length) emit('messages', newId);
+  return newChat;
+}
+// Скопировать сообщения в новый чат: новые id, свои копии картинок.
+async function copyMessagesForNewChat(source, newChatId) {
+  const imageMap = new Map();
+  for (const m of source) {
+    const ids = new Set(m.images || []);
+    for (const t of m.trace || []) if (t?.imageId) ids.add(t.imageId);
+    for (const oldId of ids) {
+      if (imageMap.has(oldId)) continue;
+      const img = await db.get('images', oldId);
+      if (!img) continue;
+      const copyId = uid('img_');
+      await db.put('images', { ...img, id: copyId });
+      imageMap.set(oldId, copyId);
+    }
+  }
+  const msgs = source.map((m) => {
+    const rec = { ...clone(m), id: uid('m_'), chatId: newChatId };
+    if (Array.isArray(rec.images)) {
+      rec.images = rec.images.map((oldId) => imageMap.get(oldId)).filter(Boolean);
+    }
+    if (Array.isArray(rec.trace)) {
+      rec.trace = rec.trace.map((t) => (t?.imageId ? { ...t, imageId: imageMap.get(t.imageId) || null } : t));
+    }
+    return rec;
+  });
+  for (const m of msgs) await db.put('messages', m);
+  return msgs;
+}
+// «Сохранить чат»: независимая корневая копия всего чата для экспериментов.
+// Оригинал не меняется; у копии своя переписка, цепочка и картинки.
+export async function duplicateChat(chatId) {
+  const source = getChat(chatId);
+  if (!source) throw new Error('Чат не найден');
+  const sourceMsgs = await loadMessages(chatId);
+  const newId = uid('c_');
+  const now = Date.now();
+
+  let newChainId = null;
+  const sourceChain = chainForChat(chatId);
+  if (sourceChain) {
+    const copy = clone(sourceChain);
+    copy.id = uid('ch_');
+    copy.chatId = newId;
+    await saveChain(copy);
+    newChainId = copy.id;
+  }
+
+  const msgs = await copyMessagesForNewChat(sourceMsgs, newId);
+  S.messages.set(newId, msgs);
+
+  const base = String(source.title || '').trim() || 'Чат';
+  const used = new Set(S.chats.map((c) => c.title || ''));
+  let title = `${base} (копия)`;
+  let n = 2;
+  while (used.has(title)) title = `${base} (копия ${n++})`;
+  const last = msgs[msgs.length - 1];
+  const newChat = {
+    ...source,
+    id: newId,
+    title,
+    parentId: null,
+    folderId: source.folderId || null,
+    blockIds: [...(source.blockIds || [])],
+    chainId: newChainId,
+    createdAt: now,
+    updatedAt: now,
+    preview: source.preview || (last?.content || '').slice(0, 120),
+  };
   await saveChat(newChat);
   if (msgs.length) emit('messages', newId);
   return newChat;

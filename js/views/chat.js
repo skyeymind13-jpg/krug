@@ -9,6 +9,7 @@ import {
   clearChatMessages,
   saveChat,
   createBranchChat,
+  duplicateChat,
   chainForChat,
   saveChain,
   defaultKey,
@@ -118,6 +119,7 @@ export async function renderChat(root, chatId) {
           <button class="pill model-pill" id="model-btn" title="Модель и усилие размышлений" aria-label="Модель и усилие размышлений: ${esc(modelTitle(chat))}">${icon('spark', 16)}<span class="model-pill-txt">${esc(modelPair(chat))}</span>${icon('chevron', 14, 'model-pill-chev')}</button>
           <button class="pill" id="blocks-btn" title="Системные блоки">${icon('layers', 16)}<span class="pill-txt">Блоки</span>${blocksCount ? `<span class="badge">${blocksCount}</span>` : ''}</button>
           <button class="pill" id="chain-btn" title="Цепочка шагов">${icon('branch', 16)}<span class="pill-txt">${chain ? 'Цепочка' : 'Цепочка'}</span></button>
+          <button class="icon-btn" id="save-chat-btn" title="Сохранить чат (копию для экспериментов)" aria-label="Сохранить чат (копию для экспериментов)">${icon('save', 18)}</button>
           <button class="icon-btn" id="chat-menu" title="Ещё">${icon('more', 20)}</button>
         </div>
       </header>
@@ -164,6 +166,7 @@ function bind(root, chat) {
   root.querySelector('#model-btn').onclick = () => openModelSettings(chatId, root);
   root.querySelector('#blocks-btn').onclick = () => openBlocks(chatId);
   root.querySelector('#chain-btn').onclick = () => openChainMenu(chatId);
+  root.querySelector('#save-chat-btn').onclick = () => saveChatCopy(chatId);
 
   const form = root.querySelector('#composer');
   const input = root.querySelector('#input');
@@ -406,10 +409,17 @@ function systemText(chat) {
     .join('\n\n');
 }
 
-async function runPlain(chatId, text, regen = null) {
+function historyBefore(list, replyToId) {
+  // При правке сообщения в середине чата история — только то, что было до него;
+  // сообщения после этого ответа в запрос не попадают.
+  const idx = replyToId ? list.findIndex((m) => m.id === replyToId) : -1;
+  return idx >= 0 ? list.slice(0, idx) : list.slice(0, -1);
+}
+
+async function runPlain(chatId, text, regen = null, opts = {}) {
   const chat = getChat(chatId);
   const list = messagesOf(chatId);
-  const history = list.slice(0, -1);
+  const history = historyBefore(list, opts.replyToId);
   const limit = Number(S.settings.historyLimit) || 12;
   const sys = systemText(chat);
   const messages = [];
@@ -425,16 +435,23 @@ async function runPlain(chatId, text, regen = null) {
     messages.push({ role: 'user', content: regenInstruction(regen.note) });
   }
   const key = chatKey(chat);
-  await generate(chatId, { messages, key, chainName: null, reasoningEffort: chatReasoningEffort(chat) });
+  await generate(chatId, { messages, key, chainName: null, reasoningEffort: chatReasoningEffort(chat), targetMessageId: opts.targetMessageId || null });
 }
 
-async function generate(chatId, { messages, key, chainName, reasoningEffort }) {
+async function generate(chatId, { messages, key, chainName, reasoningEffort, targetMessageId = null }) {
   setBusy(true);
   const controller = new AbortController();
   current.controller = controller;
   let assistant;
   try {
-    assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName });
+    if (targetMessageId) {
+      // Регенерация в существующем сообщении: его место и хронология не меняются.
+      assistant = messagesOf(chatId).find((m) => m.id === targetMessageId);
+      if (!assistant) throw new Error('Сообщение для регенерации не найдено');
+      await updateMessage(assistant.id, chatId, { content: '', reasoning: '', error: null, stopped: false });
+    } else {
+      assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName });
+    }
     renderMessages();
     const bodyEl = () => document.querySelector(`[data-id="${assistant.id}"] .msg-body`);
     const stopBar = document.querySelector('#chain-status');
@@ -489,10 +506,10 @@ async function generate(chatId, { messages, key, chainName, reasoningEffort }) {
   }
 }
 
-async function runWithChain(chatId, text, chain, regen = null) {
+async function runWithChain(chatId, text, chain, regen = null, opts = {}) {
   const chat = getChat(chatId);
   const list = messagesOf(chatId);
-  const history = list.slice(0, -1);
+  const history = historyBefore(list, opts.replyToId);
   setBusy(true);
   const controller = new AbortController();
   current.controller = controller;
@@ -504,7 +521,13 @@ async function runWithChain(chatId, text, chain, regen = null) {
   };
   let assistant;
   try {
-    assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName: chain.name });
+    if (opts.targetMessageId) {
+      assistant = messagesOf(chatId).find((m) => m.id === opts.targetMessageId);
+      if (!assistant) throw new Error('Сообщение для регенерации не найдено');
+      await updateMessage(assistant.id, chatId, { content: '', trace: [], images: [], error: null, reasoning: '', stopped: false });
+    } else {
+      assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName: chain.name });
+    }
     renderMessages();
     const total = (chain.nodes || []).filter((n) => !n.disabled).length;
     let step = 0;
@@ -615,7 +638,10 @@ async function regenerateWithDialog(msg, chatId) {
   toast('Создана ветка');
   navigate('/chat/' + child.id);
   const ready = await waitForChatView(child.id);
-  if (ready && current?.chatId === child.id) await runAfterRegen(child.id, text, regen);
+  if (ready && current?.chatId === child.id) {
+    const childUser = messagesOf(child.id)[userIdx];
+    await runAfterRegen(child.id, text, regen, childUser ? { replyToId: childUser.id } : {});
+  }
 }
 
 // Регенерация на месте: последний ответ и правка сообщений никогда не создают ветку.
@@ -626,16 +652,16 @@ async function regenerateInPlace(msg, chatId, regen = null) {
   if (i < 1) return;
   const userIdx = findUserBefore(list, i);
   if (userIdx < 0) return;
-  const text = list[userIdx].content;
+  const userMsg = list[userIdx];
+  const text = userMsg.content;
   if (msg.images) for (const id of msg.images) await dbDel('images', id).catch(() => {});
-  await removeMessage(msg.id, chatId);
-  await runAfterRegen(chatId, text, regen);
+  await runAfterRegen(chatId, text, regen, { targetMessageId: msg.id, replyToId: userMsg.id });
 }
 
-async function runAfterRegen(chatId, text, regen = null) {
+async function runAfterRegen(chatId, text, regen = null, opts = {}) {
   const chain = chainForChat(chatId);
-  if (chain) await runWithChain(chatId, text, chain, regen);
-  else await runPlain(chatId, text, regen);
+  if (chain) await runWithChain(chatId, text, chain, regen, opts);
+  else await runPlain(chatId, text, regen, opts);
 }
 
 // ---------- Модель и размышления этого чата ----------
@@ -874,6 +900,7 @@ function chatMenu(anchor, chatId) {
   contextMenu(x - 140, y, [
     { label: 'Переименовать', icon: 'edit', onClick: () => renameChat(chat) },
     { label: 'Папка…', icon: 'folder', onClick: () => moveChat(chat) },
+    { label: 'Сохранить чат (копию)', icon: 'save', onClick: () => saveChatCopy(chatId) },
     { label: 'Экспорт чата (.md)', icon: 'download', onClick: () => exportChat(chatId) },
     {
       label: 'Очистить переписку',
@@ -894,6 +921,16 @@ async function exportChat(chatId) {
   const list = messagesOf(chatId);
   const md = [`# ${chat.title}`, '', ...list.map((m) => `**${m.role === 'user' ? 'Вы' : 'ИИ'}** · ${new Date(m.createdAt).toLocaleString('ru-RU')}\n\n${m.content}\n`)].join('\n');
   download(`${(chat.title || 'чат').replace(/[^\wа-яё ]+/gi, '')}.md`, new Blob([md], { type: 'text/markdown' }));
+}
+
+// Кнопка «Сохранить чат»: делает отдельную копию для экспериментов.
+async function saveChatCopy(chatId) {
+  try {
+    const copy = await duplicateChat(chatId);
+    toast(`Чат сохранён: «${copy.title}» — ищите его в списке чатов`);
+  } catch (e) {
+    toast(e.message || 'Не удалось сохранить чат', 'err');
+  }
 }
 
 // ---------- Цепочки ----------
