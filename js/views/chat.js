@@ -11,11 +11,15 @@ import {
   chainForChat,
   saveChain,
   defaultKey,
+  saveSettings,
+  sortedKeys,
+  chatKey,
+  chatReasoningEffort,
   removeChain,
   ensureNotebook,
   on,
 } from '../state.js';
-import { streamChat, keyLabel } from '../providers.js';
+import { streamChat, keyLabel, listModelCatalog, reasoningSupport, effortLabel } from '../providers.js';
 import { runChain, templates } from '../chain.js';
 import { renderMD, enhanceMD } from '../md.js';
 import {
@@ -37,6 +41,44 @@ import { put as dbPut, get as dbGet, del as dbDel } from '../db.js';
 let unsubs = [];
 let current = null; // { chatId, controller, streaming }
 let pendingImages = [];
+
+function modelPair(chat) {
+  const key = chatKey(chat);
+  if (!key) return 'Ключ не выбран';
+  return `${keyLabel(key)} · ${key.model || 'модель не выбрана'}`;
+}
+
+function modelTitle(chat) {
+  const pair = modelPair(chat);
+  const effort = chatReasoningEffort(chat);
+  return `${pair}${effort ? ` · размышления: ${effortLabel(effort)}` : ''}`;
+}
+
+function chatSubText(chat) {
+  const chain = chainForChat(chat.id);
+  const key = chatKey(chat);
+  const parts = [];
+  if (chain) parts.push(`Цепочка «${chain.name}»`);
+  if (key) parts.push(key.model || 'модель не выбрана');
+  const effort = chatReasoningEffort(chat);
+  if (effort) parts.push('размышления: ' + effortLabel(effort));
+  const blocksCount = (chat.blockIds || []).length;
+  if (blocksCount) parts.push(`блоков: ${blocksCount}`);
+  return parts.join(' · ');
+}
+
+function paintHeaderMeta(root, chat) {
+  const btn = root.querySelector('#model-btn');
+  if (btn) {
+    const title = modelTitle(chat);
+    btn.title = 'Модель и усилие размышлений: ' + title;
+    btn.setAttribute('aria-label', 'Модель и усилие размышлений: ' + title);
+    const txt = btn.querySelector('.model-pill-txt');
+    if (txt) txt.textContent = modelPair(chat);
+  }
+  const sub = root.querySelector('#chat-sub');
+  if (sub) sub.textContent = chatSubText(chat);
+}
 
 function cleanup() {
   unsubs.forEach((f) => f());
@@ -68,12 +110,10 @@ export async function renderChat(root, chatId) {
         <button class="icon-btn only-mobile" id="open-drawer" title="Меню">${icon('menu', 20)}</button>
         <div class="chat-head-main">
           <button class="chat-title" id="chat-title">${esc(chat.title)}</button>
-          <div class="chat-sub">
-            ${chain ? `Цепочка «${esc(chain.name)}»` : 'Обычный ответ'}
-            ${blocksCount ? ` · блоков: ${blocksCount}` : ''}
-          </div>
+          <div class="chat-sub" id="chat-sub">${esc(chatSubText(chat))}</div>
         </div>
         <div class="chat-head-actions">
+          <button class="pill model-pill" id="model-btn" title="Модель и усилие размышлений" aria-label="Модель и усилие размышлений: ${esc(modelTitle(chat))}">${icon('spark', 16)}<span class="model-pill-txt">${esc(modelPair(chat))}</span>${icon('chevron', 14, 'model-pill-chev')}</button>
           <button class="pill" id="blocks-btn" title="Системные блоки">${icon('layers', 16)}<span class="pill-txt">Блоки</span>${blocksCount ? `<span class="badge">${blocksCount}</span>` : ''}</button>
           <button class="pill" id="chain-btn" title="Цепочка шагов">${icon('branch', 16)}<span class="pill-txt">${chain ? 'Цепочка' : 'Цепочка'}</span></button>
           <button class="icon-btn" id="chat-menu" title="Ещё">${icon('more', 20)}</button>
@@ -119,6 +159,7 @@ function bind(root, chat) {
   root.querySelector('#open-drawer').onclick = () => document.body.classList.toggle('drawer-open');
   root.querySelector('#chat-title').onclick = () => renameChat(getChat(chatId));
   root.querySelector('#chat-menu').onclick = (e) => chatMenu(e.currentTarget, chatId);
+  root.querySelector('#model-btn').onclick = () => openModelSettings(chatId, root);
   root.querySelector('#blocks-btn').onclick = () => openBlocks(chatId);
   root.querySelector('#chain-btn').onclick = () => openChainMenu(chatId);
 
@@ -372,11 +413,11 @@ async function runPlain(chatId, text) {
   if (sys) messages.push({ role: 'system', content: sys });
   for (const m of history.slice(-limit)) messages.push({ role: m.role, content: m.content });
   messages.push({ role: 'user', content: text });
-  const key = defaultKey();
-  await generate(chatId, { messages, key, chainName: null });
+  const key = chatKey(chat);
+  await generate(chatId, { messages, key, chainName: null, reasoningEffort: chatReasoningEffort(chat) });
 }
 
-async function generate(chatId, { messages, key, chainName }) {
+async function generate(chatId, { messages, key, chainName, reasoningEffort }) {
   setBusy(true);
   const controller = new AbortController();
   current.controller = controller;
@@ -388,7 +429,7 @@ async function generate(chatId, { messages, key, chainName }) {
     const stopBar = document.querySelector('#chain-status');
     if (stopBar) {
       stopBar.classList.remove('hidden');
-      stopBar.innerHTML = `<span class="spin"></span> ${esc(keyLabel(key))} думает…`;
+      stopBar.innerHTML = `<span class="spin"></span> ${esc(keyLabel(key))}${reasoningEffort ? ` · ${esc(effortLabel(reasoningEffort))}` : ''} думает…`;
     }
     let acc = '';
     let lastPaint = 0;
@@ -396,6 +437,7 @@ async function generate(chatId, { messages, key, chainName }) {
       key,
       messages,
       signal: controller.signal,
+      reasoningEffort,
       onDelta: ({ content }) => {
         if (!content) return;
         acc += content;
@@ -526,6 +568,202 @@ async function regenerate(msg, chatId) {
   await removeMessage(msg.id, chatId);
   if (chain) await runWithChain(chatId, text, chain);
   else await runPlain(chatId, text);
+}
+
+// ---------- Модель и размышления этого чата ----------
+function effortOptionLabel(value) {
+  if (value === 'none') return 'Без размышлений';
+  const s = effortLabel(value);
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function openModelSettings(chatId, root) {
+  const chat = getChat(chatId);
+  if (!chat) return;
+  const keys = sortedKeys();
+  if (!keys.length) {
+    toast('Сначала добавьте ключ в настройках', 'warn');
+    navigate('/settings');
+    return;
+  }
+  const chosenId = chat.keyId && keys.some((k) => k.id === chat.keyId) ? chat.keyId : defaultKey()?.id || keys[0].id;
+  const baseKey = keys.find((k) => k.id === chosenId) || keys[0];
+  let effort = chatReasoningEffort(chat);
+  let catalog = [];
+  let catalogState = 'loading';
+  let loadSeq = 0;
+  const chain = chainForChat(chatId);
+
+  const body = `
+    <p class="modal-text">${
+      chain
+        ? 'Настройки только для этого чата. В цепочке они действуют на шаги без собственного ключа или модели.'
+        : 'Настройки только для этого чата — другие чаты не изменятся.'
+    }</p>
+    <div class="field" style="margin-top:14px">
+      <label for="m-key">Ключ · сервис</label>
+      <select class="input" id="m-key">
+        ${keys.map((k) => `<option value="${k.id}" ${k.id === chosenId ? 'selected' : ''}>${esc(k.name || keyLabel(k))}</option>`).join('')}
+      </select>
+      <div class="muted small" id="m-key-hint"></div>
+    </div>
+    <div class="field">
+      <label for="m-model">Модель</label>
+      <div class="row gap">
+        <input class="input mono" id="m-model" value="${esc((chat.keyId && keys.some((k) => k.id === chat.keyId) ? chat.model : '') || baseKey.model || '')}" placeholder="например deepseek-flash" list="m-model-list" autocomplete="off">
+        <datalist id="m-model-list"></datalist>
+        <button class="btn btn-sm" id="m-load" type="button">Список</button>
+      </div>
+      <div class="muted small" id="m-model-status">Загружаю список моделей…</div>
+    </div>
+    <div class="field">
+      <label for="m-effort">Усилие размышлений</label>
+      <select class="input" id="m-effort"></select>
+      <div class="muted small" id="m-effort-hint"></div>
+    </div>
+    <label class="check"><input type="checkbox" id="m-default"> Сделать этот ключ основным для всех чатов</label>`;
+
+  const m = openModal({
+    title: 'Модель и размышления',
+    body,
+    footer: `<button class="btn" data-close>Отмена</button><button class="btn btn-primary" id="m-save">Сохранить</button>`,
+    size: 'md',
+  });
+  const keySel = m.body.querySelector('#m-key');
+  const keyHint = m.body.querySelector('#m-key-hint');
+  const modelInput = m.body.querySelector('#m-model');
+  const modelStatus = m.body.querySelector('#m-model-status');
+  const modelList = m.body.querySelector('#m-model-list');
+  const loadBtn = m.body.querySelector('#m-load');
+  const effortSel = m.body.querySelector('#m-effort');
+  const effortHint = m.body.querySelector('#m-effort-hint');
+  const saveBtn = m.el.querySelector('#m-save');
+
+  const currentKey = () => {
+    const k = keys.find((x) => x.id === keySel.value) || baseKey;
+    return { ...k, model: modelInput.value.trim() || k.model };
+  };
+  const paintKeyHint = () => {
+    const k = keys.find((x) => x.id === keySel.value) || baseKey;
+    const bits = [];
+    if (k.baseUrl) bits.push(k.baseUrl);
+    if (k.model) bits.push('модель ключа: ' + k.model);
+    keyHint.textContent = bits.join(' · ');
+  };
+  const paintEfforts = () => {
+    const support = reasoningSupport(currentKey(), modelInput.value.trim(), catalog);
+    const opts = [];
+    let hint = '';
+    let disabled = false;
+
+    if (catalogState === 'loading') {
+      opts.push({ value: '', label: 'Загружаю…' });
+      if (effort) opts.push({ value: effort, label: effortOptionLabel(effort) });
+      hint = 'Загружаю доступные уровни…';
+      disabled = true;
+    } else if (catalogState === 'failed' && !support.known) {
+      opts.push({ value: '', label: 'Как у сервиса' });
+      if (effort) opts.push({ value: effort, label: effortOptionLabel(effort) });
+      hint = 'Не удалось проверить уровни для этой модели. Сохранённый выбор остаётся.';
+      disabled = opts.length <= 1;
+    } else if (!support.known) {
+      opts.push({ value: '', label: 'Как у сервиса' });
+      hint = 'Сервис не сообщает доступные уровни для этой модели.';
+      disabled = true;
+      effort = '';
+    } else {
+      opts.push({ value: '', label: 'Как у сервиса' });
+      if (support.canDisable) opts.push({ value: 'none', label: 'Без размышлений' });
+      for (const v of support.efforts) {
+        if (v !== 'none' && !opts.some((o) => o.value === v)) opts.push({ value: v, label: effortOptionLabel(v) });
+      }
+      if (!opts.some((o) => o.value === effort)) effort = '';
+      if (opts.length <= 1) {
+        hint = 'Эта модель не поддерживает выбор усилия размышлений.';
+      } else if (!support.efforts.length && support.canDisable) {
+        hint = 'Можно выключить размышления или оставить как у сервиса.';
+      } else {
+        const names = opts
+          .filter((o) => o.value && o.value !== 'none')
+          .map((o) => o.label.toLowerCase())
+          .join(', ');
+        hint = `Доступные уровни: ${names}.`;
+        if (support.canDisable) hint += ' Можно отключить размышления.';
+        if (support.defaultEffort) hint += ` По умолчанию у сервиса: ${effortOptionLabel(support.defaultEffort).toLowerCase()}.`;
+      }
+      disabled = opts.length <= 1;
+    }
+
+    effortSel.innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('');
+    effortSel.value = effort || '';
+    effortSel.disabled = disabled;
+    effortHint.textContent = hint;
+  };
+
+  const loadCatalog = async () => {
+    const seq = ++loadSeq;
+    catalogState = 'loading';
+    catalog = [];
+    modelStatus.textContent = 'Загружаю список моделей…';
+    loadBtn.disabled = true;
+    saveBtn.disabled = true;
+    paintEfforts();
+    try {
+      const items = await listModelCatalog(currentKey());
+      if (seq !== loadSeq) return;
+      catalog = items.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+      catalogState = 'loaded';
+      modelList.innerHTML = catalog.map((x) => `<option value="${esc(x.id)}"></option>`).join('');
+      modelStatus.textContent = catalog.length
+        ? `Найдено моделей: ${catalog.length}. Начните вводить название — появятся подсказки.`
+        : 'Список пуст — введите название модели вручную.';
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      catalog = [];
+      catalogState = 'failed';
+      modelStatus.textContent = 'Не удалось загрузить список: ' + (e.message || 'ошибка') + ' Можно ввести модель вручную.';
+    } finally {
+      if (seq === loadSeq) {
+        loadBtn.disabled = false;
+        saveBtn.disabled = false;
+        paintEfforts();
+      }
+    }
+  };
+
+  keySel.onchange = () => {
+    const k = keys.find((x) => x.id === keySel.value) || keys[0];
+    modelInput.value = k.model || '';
+    paintKeyHint();
+    loadCatalog();
+  };
+  modelInput.addEventListener('input', paintEfforts);
+  effortSel.onchange = () => {
+    effort = effortSel.value;
+  };
+  loadBtn.onclick = () => loadCatalog();
+  saveBtn.onclick = async () => {
+    const k = keys.find((x) => x.id === keySel.value);
+    const model = modelInput.value.trim();
+    if (!k) return toast('Выберите ключ', 'warn');
+    if (!model) return toast('Укажите модель', 'warn');
+    const rec = {
+      ...getChat(chatId),
+      keyId: k.id,
+      model,
+      reasoningEffort: effortSel.value || '',
+      updatedAt: Date.now(),
+    };
+    await saveChat(rec);
+    if (m.body.querySelector('#m-default').checked) await saveSettings({ defaultKeyId: k.id });
+    m.close();
+    paintHeaderMeta(root, rec);
+    toast('Сохранено для этого чата', 'ok');
+  };
+
+  paintKeyHint();
+  paintEfforts();
+  loadCatalog();
 }
 
 // ---------- Блоки ----------

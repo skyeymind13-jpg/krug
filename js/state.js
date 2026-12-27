@@ -80,6 +80,22 @@ export function defaultKey() {
 export function keyById(id) {
   return (id && S.keys.find((k) => k.id === id)) || defaultKey();
 }
+// Ключ и модель, выбранные для конкретного чата. Если ключ чата удалён,
+// возвращаемся к ключу по умолчанию и не тащим за ним чужую модель.
+export function chatKey(chat) {
+  const chosenId = chat?.keyId;
+  if (chosenId) {
+    const chosen = S.keys.find((k) => k.id === chosenId);
+    if (!chosen) return defaultKey();
+    return chat.model ? { ...chosen, model: chat.model } : chosen;
+  }
+  const base = defaultKey();
+  if (!base) return null;
+  return chat?.model ? { ...base, model: chat.model } : base;
+}
+export function chatReasoningEffort(chat) {
+  return typeof chat?.reasoningEffort === 'string' ? chat.reasoningEffort : '';
+}
 // Для показа: ключи со звёздочкой идут первыми, остальные сохраняют прежний порядок.
 export function sortedKeys() {
   return [...S.keys].sort((a, b) => Number(!!b.starred) - Number(!!a.starred));

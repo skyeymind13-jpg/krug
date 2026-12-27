@@ -70,6 +70,63 @@ export function keyLabel(k) {
   return k.name || PRESETS[k.provider]?.label || 'ключ';
 }
 
+const EFFORT_LABELS = {
+  none: 'без размышлений',
+  minimal: 'минимум',
+  low: 'низкое',
+  medium: 'среднее',
+  high: 'высокое',
+  xhigh: 'максимум',
+  max: 'максимум',
+  ultra: 'максимум',
+};
+
+export function effortLabel(value) {
+  return EFFORT_LABELS[value] || value;
+}
+
+const OPENAI_REASONING = /^(?:o1|o3|o4|gpt-5)/i;
+
+function fallbackReasoning(key, model) {
+  const provider = key?.provider || '';
+  const base = String(key?.baseUrl || '').toLowerCase();
+  const id = String(model || '').trim().toLowerCase();
+  if ((provider === 'deepseek' || base.includes('api.deepseek.com')) && id.startsWith('deepseek')) {
+    return { known: true, efforts: ['low', 'high', 'max'], canDisable: true, defaultEffort: 'high' };
+  }
+  if ((provider === 'openai' || base.includes('api.openai.com')) && OPENAI_REASONING.test(id)) {
+    return { known: true, efforts: ['low', 'medium', 'high'], canDisable: false, defaultEffort: null };
+  }
+  return null;
+}
+
+// Что можно выбрать для модели. Token Harbor кладёт эти данные в /models;
+// для известных сервисов есть запасной набор из их документации.
+export function reasoningSupport(key, model, catalog = []) {
+  const id = String(model || '').trim();
+  const item = (catalog || []).find((m) => m?.id === id);
+  if (item && Object.prototype.hasOwnProperty.call(item, 'reasoning')) {
+    const r = item.reasoning;
+    if (!r || typeof r !== 'object') {
+      return { known: false, efforts: [], canDisable: false, defaultEffort: null };
+    }
+    return {
+      known: true,
+      efforts: Array.isArray(r.efforts) ? r.efforts.filter((x) => typeof x === 'string' && x) : [],
+      canDisable: r.can_disable === true,
+      defaultEffort: typeof r.default_effort === 'string' ? r.default_effort : null,
+    };
+  }
+  return fallbackReasoning(key, model) || { known: false, efforts: [], canDisable: false, defaultEffort: null };
+}
+
+function chatBody(model, messages, stream, reasoningEffort) {
+  const body = { model, messages, stream };
+  const effort = typeof reasoningEffort === 'string' ? reasoningEffort.trim() : '';
+  if (effort && effort !== 'auto') body.reasoning_effort = effort;
+  return body;
+}
+
 function joinURL(base, path) {
   const b = String(base || '').replace(/\/+$/, '');
   if (b.endsWith(path)) return b;
@@ -128,9 +185,9 @@ function extractDelta(j) {
   };
 }
 
-async function streamRequest({ key, messages, signal, onDelta }) {
+async function streamRequest({ key, messages, signal, onDelta, reasoningEffort }) {
   const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
-  const body = { model: key.model, messages, stream: true };
+  const body = chatBody(key.model, messages, true, reasoningEffort);
   let res;
   try {
     res = await fetch(url, {
@@ -205,11 +262,11 @@ export async function streamChat(opts) {
   return streamRequest(opts);
 }
 
-export async function chatOnce({ key, messages, signal }) {
+export async function chatOnce({ key, messages, signal, reasoningEffort }) {
   let content = '';
   let reasoning = '';
   const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
-  const body = { model: key.model, messages, stream: false };
+  const body = chatBody(key.model, messages, false, reasoningEffort);
   let res;
   try {
     res = await fetch(url, {
@@ -232,13 +289,20 @@ export async function chatOnce({ key, messages, signal }) {
   return { content: d.content || '', reasoning: d.reasoning || '' };
 }
 
-export async function listModels(key) {
+export async function listModelCatalog(key) {
   const url = withProxy(key, joinURL(key.baseUrl, '/models'));
   const res = await fetch(url, { headers: authHeaders(key) });
   if (!res.ok) throw new ApiError(humanError({ status: res.status }, key), res.status);
   const j = await res.json();
-  const arr = j?.data || j?.models || [];
-  return arr.map((m) => m.id || m.name).filter(Boolean).sort();
+  const arr = Array.isArray(j?.data) ? j.data : Array.isArray(j?.models) ? j.models : [];
+  return arr
+    .map((m) => (typeof m === 'string' ? { id: m } : { ...m, id: m?.id || m?.name }))
+    .filter((m) => m.id);
+}
+
+export async function listModels(key) {
+  const items = await listModelCatalog(key);
+  return items.map((m) => m.id).sort();
 }
 
 export async function testKey(key) {

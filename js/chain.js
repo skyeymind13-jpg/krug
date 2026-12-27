@@ -1,5 +1,5 @@
 // Движок цепочек: шаги, ветки, условия, картинки.
-import { S, keyById, notesOf } from './state.js';
+import { S, keyById, chatKey, notesOf, chatReasoningEffort } from './state.js';
 import { chatOnce, streamChat, generateImage } from './providers.js';
 import { getPath, fillTemplate, safeJSON, uid, truncate } from './util.js';
 import { put as dbPut } from './db.js';
@@ -127,10 +127,12 @@ async function runNode(node, ctx) {
   }
 
   // шаг с ИИ
-  const key = keyById(node.keyId);
+  const usesChat = !node.keyId && !node.model;
+  const key = usesChat ? chatKey(ctx.chat) : keyById(node.keyId);
   if (!key) throw new Error('Не выбран ключ. Добавьте ключ в настройках.');
   const effKey = node.model ? { ...key, model: node.model } : key;
   if (!effKey.model) throw new Error('У ключа не указана модель.');
+  const reasoningEffort = usesChat ? chatReasoningEffort(ctx.chat) : '';
   const messages = buildMessages(node, ctx);
 
   if (node.output === 'answer') {
@@ -140,6 +142,7 @@ async function runNode(node, ctx) {
       key: effKey,
       messages,
       signal,
+      reasoningEffort,
       onDelta: ({ content, reasoning }) => {
         if (content) {
           acc += content;
@@ -154,7 +157,7 @@ async function runNode(node, ctx) {
     return { status: 'ok', content: r.content || acc, reasoning: reason, messages };
   }
 
-  const r = await chatOnce({ key: effKey, messages, signal });
+  const r = await chatOnce({ key: effKey, messages, signal, reasoningEffort });
   const out = { status: 'ok', content: r.content, reasoning: r.reasoning, messages, json: null };
   if (node.parseJSON) out.json = safeJSON(r.content);
   if (node.output === 'notebook') {

@@ -173,6 +173,9 @@ p { margin: 0 0 8px; }
   color: var(--muted); font-size: 13px; white-space: nowrap;
 }
 .pill:hover { color: var(--text); border-color: var(--line); background: var(--panel-2); }
+.model-pill { max-width: min(380px, 30vw); }
+.model-pill-txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-pill-chev { opacity: 0.55; }
 .badge {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--accent-soft); color: var(--accent);
@@ -585,6 +588,10 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   .card { padding: 13px 14px; }
   .msg-actions { opacity: 0.65; }
   .chat-item .mini-btn { opacity: 0.65; }
+}
+@media (max-width: 1080px) {
+  .model-pill { width: 36px; padding: 0; justify-content: center; border-radius: 10px; }
+  .model-pill-txt, .model-pill-chev { display: none; }
 }
 @media (hover: none) {
   .msg-actions { opacity: 0.6; }
