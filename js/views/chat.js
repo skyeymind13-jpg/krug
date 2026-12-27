@@ -125,8 +125,8 @@ export async function renderChat(root, chatId) {
         <div class="attachments" id="attachments"></div>
         <form class="composer" id="composer">
           <button type="button" class="icon-btn" id="attach-btn" title="Прикрепить картинку">${icon('image', 20)}</button>
-          <textarea id="input" rows="1" placeholder="Напишите сообщение…"></textarea>
-          <button type="submit" class="send-btn" id="send-btn" title="Отправить">${icon('send', 18)}</button>
+          <textarea id="input" rows="1" placeholder="Напишите сообщение…" enterkeyhint="enter"></textarea>
+          <button type="button" class="send-btn" id="send-btn" title="Отправить">${icon('send', 18)}</button>
         </form>
         <div class="composer-hint">Enter — отправить · Shift+Enter — новая строка</div>
         <input type="file" id="file-input" accept="image/*" hidden multiple>
@@ -167,14 +167,17 @@ function bind(root, chat) {
   const input = root.querySelector('#input');
   input.addEventListener('input', () => autoGrow(input));
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      send(chatId);
-    }
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    // На телефоне и планшете Enter с экранной клавиатуры («с новой строки»)
+    // должен вставлять перенос строки. Отправка — кнопкой со стрелкой.
+    if (window.matchMedia('(pointer: coarse)').matches) return;
+    e.preventDefault();
+    send(chatId);
   });
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    send(chatId);
+    // На сенсорных устройствах случайная отправка формы с клавиатуры не нужна.
+    if (!window.matchMedia('(pointer: coarse)').matches) send(chatId);
   });
   root.querySelector('#attach-btn').onclick = () => root.querySelector('#file-input').click();
   root.querySelector('#file-input').onchange = async (e) => {
@@ -183,11 +186,9 @@ function bind(root, chat) {
     e.target.value = '';
     paintAttachments(root);
   };
-  root.querySelector('#send-btn').onclick = (e) => {
-    if (current?.streaming) {
-      e.preventDefault();
-      stop();
-    }
+  root.querySelector('#send-btn').onclick = () => {
+    if (current?.streaming) stop();
+    else send(chatId);
   };
   root.querySelector('#msgs').addEventListener('click', (e) => messageAction(e, chatId));
 }
