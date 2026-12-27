@@ -1,4 +1,4 @@
-import { S, getChat, chainForChat, saveChain, saveChat, removeChain, ensureNotebook } from '../state.js';
+import { S, getChat, chainForChat, saveChain, saveChat, removeChain, ensureNotebook, sortedKeys } from '../state.js';
 import { templates } from '../chain.js';
 import { icon, toast, openModal, confirmDlg, promptDlg, contextMenu, menuButton } from '../ui.js';
 import { esc, truncate, clone } from '../util.js';
@@ -154,7 +154,7 @@ function depPicker(n) {
 }
 
 function keyOptions(selectedId) {
-  return `<option value="">ключ по умолчанию</option>${S.keys.map((k) => `<option value="${k.id}" ${selectedId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}`;
+  return `<option value="">ключ по умолчанию</option>${sortedKeys().map((k) => `<option value="${k.id}" ${selectedId === k.id ? 'selected' : ''}>${esc(k.name)}</option>`).join('')}`;
 }
 
 function aiFields(n) {

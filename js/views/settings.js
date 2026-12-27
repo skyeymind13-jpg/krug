@@ -1,4 +1,4 @@
-import { S, saveKey, removeKey, saveSettings, defaultKey, importReplace } from '../state.js';
+import { S, saveKey, removeKey, saveSettings, defaultKey, importReplace, sortedKeys } from '../state.js';
 import { PRESETS, listModels, testKey, keyLabel } from '../providers.js';
 import { exportAll, storageInfo } from '../db.js';
 import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
@@ -7,12 +7,14 @@ import { renderSidebar } from './sidebar.js';
 
 function keyCard(k) {
   const p = PRESETS[k.provider] || PRESETS.custom;
+  const starred = !!k.starred;
   return `<div class="key-card ${S.settings.defaultKeyId === k.id ? 'is-default' : ''}" data-key="${k.id}">
     <div class="key-main">
       <div class="key-name">${esc(k.name || p.label)} ${S.settings.defaultKeyId === k.id ? '<span class="tag tag-accent">по умолчанию</span>' : ''}</div>
       <div class="key-sub">${esc(p.label)} · ${esc(k.model || 'модель не выбрана')}<br><span class="mono">${esc(k.baseUrl || '—')}</span></div>
     </div>
     <div class="key-actions">
+      <button class="mini-btn star-btn ${starred ? 'on' : ''}" data-star="${k.id}" title="${starred ? 'Убрать звёздочку' : 'Поставить звёздочку — ключ поднимется в начало списка'}" aria-label="${starred ? 'Убрать звёздочку' : 'Поставить звёздочку'}: ${esc(k.name || p.label)}" aria-pressed="${starred}">${icon('star', 15)}</button>
       <button class="mini-btn" data-test="${k.id}" title="Проверить">${icon('play', 15)}</button>
       <button class="mini-btn" data-edit="${k.id}" title="Изменить">${icon('edit', 15)}</button>
       <button class="mini-btn danger" data-del="${k.id}" title="Удалить">${icon('trash', 15)}</button>
@@ -21,6 +23,7 @@ function keyCard(k) {
 }
 
 export async function renderSettings(root) {
+  const keys = sortedKeys();
   const lastExport = S.settings.lastExportAt ? `Последняя копия: ${new Date(S.settings.lastExportAt).toLocaleString('ru-RU')}` : 'Копий ещё не было';
   root.innerHTML = `
   <div class="page">
@@ -34,16 +37,16 @@ export async function renderSettings(root) {
         <h2>Ключи доступа</h2>
         <button class="btn btn-primary btn-sm" id="add-key">${icon('plus', 15)} Добавить ключ</button>
       </div>
-      <p class="muted small">Ключи хранятся только на этом устройстве и уходят напрямую в выбранный сервис. Никакого сервера посередине.</p>
+      <p class="muted small">Ключи хранятся только на этом устройстве и уходят напрямую в выбранный сервис. Никакого сервера посередине. Звёздочка у ключа поднимает его в начало списка.</p>
       <div class="key-list" id="key-list">
-        ${S.keys.map(keyCard).join('') || '<div class="empty-line">Пока нет ни одного ключа. Без него ИИ не ответит.</div>'}
+        ${keys.map(keyCard).join('') || '<div class="empty-line">Пока нет ни одного ключа. Без него ИИ не ответит.</div>'}
       </div>
       ${
         S.keys.length > 1
           ? `<div class="field" style="margin-top:14px">
               <label>Ключ по умолчанию</label>
               <select class="input" id="default-key">
-                ${S.keys.map((k) => `<option value="${k.id}" ${S.settings.defaultKeyId === k.id ? 'selected' : ''}>${esc(k.name || keyLabel(k))}</option>`).join('')}
+                ${keys.map((k) => `<option value="${k.id}" ${S.settings.defaultKeyId === k.id ? 'selected' : ''}>${esc(k.name || keyLabel(k))}</option>`).join('')}
               </select>
             </div>`
           : ''
@@ -72,7 +75,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.0</b></div>
+      <div class="about-row"><span>Версия</span><b>1.1</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>
@@ -82,6 +85,20 @@ export async function renderSettings(root) {
   </div>`;
 
   root.querySelector('#add-key').onclick = () => keyForm();
+  root.querySelectorAll('[data-star]').forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const k = S.keys.find((x) => x.id === b.dataset.star);
+        if (!k) return;
+        const page = root.querySelector('.page');
+        const top = page ? page.scrollTop : 0;
+        await saveKey({ ...k, starred: !k.starred });
+        await renderSettings(root);
+        const next = root.querySelector('.page');
+        if (next) next.scrollTop = top;
+        root.querySelector(`[data-star="${k.id}"]`)?.focus({ preventScroll: true });
+      })
+  );
   root.querySelectorAll('[data-edit]').forEach((b) => (b.onclick = () => keyForm(S.keys.find((k) => k.id === b.dataset.edit))));
   root.querySelectorAll('[data-del]').forEach(
     (b) =>
@@ -208,12 +225,13 @@ function keyForm(existing) {
   const applyPreset = (reset) => {
     const p = PRESETS[pSel.value];
     hint.textContent = p.hint || '';
+    model.placeholder = p.example || 'например deepseek-chat';
     if (reset) {
       base.value = p.base;
       model.value = p.models[0] || '';
     }
   };
-  applyPreset(true);
+  applyPreset(!existing);
   pSel.onchange = () => applyPreset(true);
   m.body.querySelector('#f-load').onclick = async () => {
     const btn = m.body.querySelector('#f-load');

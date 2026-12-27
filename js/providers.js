@@ -7,6 +7,13 @@ export const PRESETS = {
     models: ['deepseek-chat', 'deepseek-reasoner'],
     hint: 'Ключ — на platform.deepseek.com',
   },
+  tokenharbor: {
+    label: 'Token Harbor (tokenharbor.ai)',
+    base: 'https://tokenharbor.ai/v1',
+    models: [],
+    example: 'qwen4-max',
+    hint: 'Ключ — на tokenharbor.ai (начинается с thk_live_). Один ключ — много моделей: нажмите «Список».',
+  },
   opencode: {
     label: 'OpenCode (Zen / Go)',
     base: 'https://opencode.ai/zen/v1',

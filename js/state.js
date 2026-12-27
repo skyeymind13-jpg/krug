@@ -80,6 +80,10 @@ export function defaultKey() {
 export function keyById(id) {
   return (id && S.keys.find((k) => k.id === id)) || defaultKey();
 }
+// Для показа: ключи со звёздочкой идут первыми, остальные сохраняют прежний порядок.
+export function sortedKeys() {
+  return [...S.keys].sort((a, b) => Number(!!b.starred) - Number(!!a.starred));
+}
 
 // ---------- Папки ----------
 export async function saveFolder(folder) {

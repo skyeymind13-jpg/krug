@@ -36,6 +36,7 @@ const P = {
   wand: '<path d="M4 20l9-9M13 4l1 2 2 1-2 1-1 2-1-2-2-1 2-1 1-2z"/>',
   link: '<path d="M10 13a4 4 0 0 0 6 .5l2-2a4 4 0 0 0-6-6l-1 1"/><path d="M14 11a4 4 0 0 0-6-.5l-2 2a4 4 0 0 0 6 6l1-1"/>',
   clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+  star: '<path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8L12 3.6z"/>',
 };
 
 export function icon(name, size = 18, cls = '') {

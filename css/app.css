@@ -163,6 +163,9 @@ p { margin: 0 0 8px; }
 }
 .mini-btn:hover { background: var(--panel-3); color: var(--text); }
 .mini-btn.danger:hover { color: var(--err); background: rgba(229, 127, 127, 0.1); }
+.mini-btn.star-btn.on { color: var(--warn); }
+.mini-btn.star-btn.on .ic { fill: currentColor; }
+.mini-btn.star-btn.on:hover { color: var(--warn); background: rgba(226, 181, 102, 0.12); }
 .pill {
   display: inline-flex; align-items: center; gap: 6px;
   height: 34px; padding: 0 12px; border-radius: 999px;
