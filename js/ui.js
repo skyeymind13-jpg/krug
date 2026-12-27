@@ -94,26 +94,38 @@ export function openModal({ title = '', body = '', footer = '', size = 'md', onC
 
 export function confirmDlg(text, { ok = 'Удалить', cancel = 'Отмена', danger = false } = {}) {
   return new Promise((res) => {
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return false;
+      settled = true;
+      res(value);
+      return true;
+    };
     const m = openModal({
       title: 'Подтвердите',
       body: `<p class="modal-text">${esc(text)}</p>`,
       footer: `<button class="btn" data-no>${esc(cancel)}</button><button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" data-yes>${esc(ok)}</button>`,
       size: 'sm',
-      onClose: () => res(false),
+      onClose: () => settle(false),
     });
     m.el.querySelector('[data-no]').onclick = () => {
-      m.close();
-      res(false);
+      if (settle(false)) m.close();
     };
     m.el.querySelector('[data-yes]').onclick = () => {
-      m.close();
-      res(true);
+      if (settle(true)) m.close();
     };
   });
 }
 
 export function promptDlg(title, { value = '', placeholder = '', multiline = false, ok = 'Сохранить' } = {}) {
   return new Promise((res) => {
+    let settled = false;
+    const settle = (value) => {
+      if (settled) return false;
+      settled = true;
+      res(value);
+      return true;
+    };
     const field = multiline
       ? `<textarea class="input" rows="4" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
       : `<input class="input" value="${esc(value)}" placeholder="${esc(placeholder)}">`;
@@ -122,18 +134,16 @@ export function promptDlg(title, { value = '', placeholder = '', multiline = fal
       body: field,
       footer: `<button class="btn" data-no>Отмена</button><button class="btn btn-primary" data-yes>${esc(ok)}</button>`,
       size: 'sm',
-      onClose: () => res(null),
+      onClose: () => settle(null),
     });
     const input = m.el.querySelector('.input');
     setTimeout(() => input?.focus(), 60);
     const done = () => {
       const v = input.value.trim();
-      m.close();
-      res(v || null);
+      if (settle(v || null)) m.close();
     };
     m.el.querySelector('[data-no]').onclick = () => {
-      m.close();
-      res(null);
+      if (settle(null)) m.close();
     };
     m.el.querySelector('[data-yes]').onclick = done;
     if (!multiline)

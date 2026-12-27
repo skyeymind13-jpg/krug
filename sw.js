@@ -1,4 +1,4 @@
-const VERSION = 'krug-v1.2.2';
+const VERSION = 'krug-v1.2.3';
 const SHELL = [
   './',
   './index.html',
