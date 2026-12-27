@@ -117,7 +117,10 @@ export function confirmDlg(text, { ok = 'Удалить', cancel = 'Отмена
   });
 }
 
-export function promptDlg(title, { value = '', placeholder = '', multiline = false, ok = 'Сохранить' } = {}) {
+export function promptDlg(
+  title,
+  { value = '', placeholder = '', multiline = false, ok = 'Сохранить', rows = 4, hint = '', allowEmpty = false } = {}
+) {
   return new Promise((res) => {
     let settled = false;
     const settle = (value) => {
@@ -127,11 +130,12 @@ export function promptDlg(title, { value = '', placeholder = '', multiline = fal
       return true;
     };
     const field = multiline
-      ? `<textarea class="input" rows="4" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
+      ? `<textarea class="input" rows="${Math.max(2, Number(rows) || 4)}" placeholder="${esc(placeholder)}">${esc(value)}</textarea>`
       : `<input class="input" value="${esc(value)}" placeholder="${esc(placeholder)}">`;
+    const body = field + (hint ? `<div class="field-hint">${esc(hint)}</div>` : '');
     const m = openModal({
       title,
-      body: field,
+      body,
       footer: `<button class="btn" data-no>Отмена</button><button class="btn btn-primary" data-yes>${esc(ok)}</button>`,
       size: 'sm',
       onClose: () => settle(null),
@@ -140,7 +144,7 @@ export function promptDlg(title, { value = '', placeholder = '', multiline = fal
     setTimeout(() => input?.focus(), 60);
     const done = () => {
       const v = input.value.trim();
-      if (settle(v || null)) m.close();
+      if (settle(allowEmpty ? v : v || null)) m.close();
     };
     m.el.querySelector('[data-no]').onclick = () => {
       if (settle(null)) m.close();

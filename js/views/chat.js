@@ -8,6 +8,7 @@ import {
   removeMessage,
   clearChatMessages,
   saveChat,
+  createBranchChat,
   chainForChat,
   saveChain,
   defaultKey,
@@ -21,6 +22,7 @@ import {
 } from '../state.js';
 import { streamChat, keyLabel, listModelCatalog, reasoningSupport, effortLabel } from '../providers.js';
 import { runChain, templates } from '../chain.js';
+import { regenInstruction } from '../prompts.js';
 import { renderMD, enhanceMD } from '../md.js';
 import {
   esc,
@@ -244,7 +246,7 @@ function messageHTML(m) {
     <div class="msg-actions">
       <button class="mini-btn" data-act="copy" title="Копировать">${icon('copy', 15)}</button>
       <button class="mini-btn" data-act="edit" title="Изменить">${icon('edit', 15)}</button>
-      ${isUser ? '' : `<button class="mini-btn" data-act="regen" title="Сгенерировать заново">${icon('refresh', 15)}</button>`}
+      ${isUser ? '' : `<button class="mini-btn" data-act="regen" title="Регенерировать ответ">${icon('refresh', 15)}</button>`}
       <button class="mini-btn danger" data-act="del" title="Удалить">${icon('trash', 15)}</button>
     </div>
   </div>`;
@@ -309,10 +311,10 @@ async function messageAction(e, chatId) {
       const list = messagesOf(chatId);
       const i = list.findIndex((m) => m.id === id);
       const next = list[i + 1];
-      if (next && next.role === 'assistant') await regenerate(next, chatId);
+      if (next && next.role === 'assistant') await regenerateInPlace(next, chatId);
     }
   }
-  if (act === 'regen') await regenerate(msg, chatId);
+  if (act === 'regen') await regenerateWithDialog(msg, chatId);
   if (act === 'del') {
     if (!(await confirmDlg('Удалить это сообщение?', { danger: true }))) return;
     await removeMessage(id, chatId);
@@ -404,7 +406,7 @@ function systemText(chat) {
     .join('\n\n');
 }
 
-async function runPlain(chatId, text) {
+async function runPlain(chatId, text, regen = null) {
   const chat = getChat(chatId);
   const list = messagesOf(chatId);
   const history = list.slice(0, -1);
@@ -414,6 +416,14 @@ async function runPlain(chatId, text) {
   if (sys) messages.push({ role: 'system', content: sys });
   for (const m of history.slice(-limit)) messages.push({ role: m.role, content: m.content });
   messages.push({ role: 'user', content: text });
+  if (regen?.note) {
+    // Старый ответ показываем модели только как материал для переработки;
+    // в самой переписке чата его уже нет.
+    if (String(regen.oldAnswer || '').trim()) {
+      messages.push({ role: 'assistant', content: regen.oldAnswer });
+    }
+    messages.push({ role: 'user', content: regenInstruction(regen.note) });
+  }
   const key = chatKey(chat);
   await generate(chatId, { messages, key, chainName: null, reasoningEffort: chatReasoningEffort(chat) });
 }
@@ -479,7 +489,7 @@ async function generate(chatId, { messages, key, chainName, reasoningEffort }) {
   }
 }
 
-async function runWithChain(chatId, text, chain) {
+async function runWithChain(chatId, text, chain, regen = null) {
   const chat = getChat(chatId);
   const list = messagesOf(chatId);
   const history = list.slice(0, -1);
@@ -506,6 +516,7 @@ async function runWithChain(chatId, text, chain) {
       history,
       userText: text,
       signal: controller.signal,
+      regen: regen?.note ? { note: regen.note, oldAnswer: regen.oldAnswer || '' } : null,
       onEvent: (ev) => {
         if (ev.type === 'node') {
           if (ev.status === 'start') {
@@ -554,21 +565,77 @@ function highlightNew(id) {
   if (el) el.classList.add('flash');
 }
 
-async function regenerate(msg, chatId) {
+function findUserBefore(list, index) {
+  let userIdx = index - 1;
+  while (userIdx >= 0 && list[userIdx].role !== 'user') userIdx--;
+  return userIdx;
+}
+
+async function waitForChatView(chatId) {
+  for (let i = 0; i < 200; i++) {
+    if (current?.chatId === chatId && document.querySelector('.chat-screen #input')) return true;
+    await sleep(15);
+  }
+  return false;
+}
+
+async function regenerateWithDialog(msg, chatId) {
+  if (current?.streaming || msg.role !== 'assistant') return;
+  const list = messagesOf(chatId);
+  const i = list.findIndex((x) => x.id === msg.id);
+  if (i < 1) return;
+  const userIdx = findUserBefore(list, i);
+  if (userIdx < 0) return;
+  const text = list[userIdx].content;
+  const willBranch = i < list.length - 1;
+  const note = await promptDlg('Регенерировать ответ', {
+    multiline: true,
+    rows: 6,
+    placeholder: 'Замечание к ответу — что исправить или изменить? (необязательно)',
+    ok: 'Регенерировать',
+    allowEmpty: true,
+    hint: willBranch
+      ? 'Этот ответ не последний: новый ответ появится в дочерней ветке, а текущий чат останется прежним. Замечание можно не писать.'
+      : 'Ответ будет заменён новым в этом чате. Замечание можно не писать.',
+  });
+  if (note === null || current?.streaming) return;
+  const clean = note.trim();
+  const regen = clean ? { note: clean, oldAnswer: msg.content || '' } : null;
+  if (!willBranch) {
+    await regenerateInPlace(msg, chatId, regen);
+    return;
+  }
+  let child;
+  try {
+    child = await createBranchChat(chatId, msg.id);
+  } catch (e) {
+    toast(e.message || 'Не удалось создать ветку', 'err');
+    return;
+  }
+  toast('Создана ветка');
+  navigate('/chat/' + child.id);
+  const ready = await waitForChatView(child.id);
+  if (ready && current?.chatId === child.id) await runAfterRegen(child.id, text, regen);
+}
+
+// Регенерация на месте: последний ответ и правка сообщений никогда не создают ветку.
+async function regenerateInPlace(msg, chatId, regen = null) {
   if (current?.streaming) return;
   const list = messagesOf(chatId);
   const i = list.findIndex((x) => x.id === msg.id);
   if (i < 1) return;
-  let userIdx = i - 1;
-  while (userIdx >= 0 && list[userIdx].role !== 'user') userIdx--;
+  const userIdx = findUserBefore(list, i);
   if (userIdx < 0) return;
   const text = list[userIdx].content;
-  const chat = getChat(chatId);
-  const chain = chainForChat(chatId);
   if (msg.images) for (const id of msg.images) await dbDel('images', id).catch(() => {});
   await removeMessage(msg.id, chatId);
-  if (chain) await runWithChain(chatId, text, chain);
-  else await runPlain(chatId, text);
+  await runAfterRegen(chatId, text, regen);
+}
+
+async function runAfterRegen(chatId, text, regen = null) {
+  const chain = chainForChat(chatId);
+  if (chain) await runWithChain(chatId, text, chain, regen);
+  else await runPlain(chatId, text, regen);
 }
 
 // ---------- Модель и размышления этого чата ----------

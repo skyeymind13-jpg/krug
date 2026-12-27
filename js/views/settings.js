@@ -75,7 +75,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.2.2</b></div>
+      <div class="about-row"><span>Версия</span><b>1.3</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>

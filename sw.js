@@ -1,4 +1,4 @@
-const VERSION = 'krug-v1.2.3';
+const VERSION = 'krug-v1.3.0';
 const SHELL = [
   './',
   './index.html',
@@ -9,6 +9,7 @@ const SHELL = [
   './js/db.js',
   './js/state.js',
   './js/providers.js',
+  './js/prompts.js',
   './js/chain.js',
   './js/md.js',
   './js/ui.js',

@@ -96,6 +96,50 @@ export function chatKey(chat) {
 export function chatReasoningEffort(chat) {
   return typeof chat?.reasoningEffort === 'string' ? chat.reasoningEffort : '';
 }
+// Ветки чатов: parentId ссылается на родительский чат. Старые чаты без
+// parentId — корневые; битые ссылки и циклы не должны ломать дерево.
+export function chatParentId(chat) {
+  const pid = chat?.parentId;
+  if (!pid || pid === chat.id) return null;
+  if (!S.chats.some((c) => c.id === pid)) return null;
+  const seen = new Set([chat.id]);
+  let cur = S.chats.find((c) => c.id === pid);
+  while (cur) {
+    if (seen.has(cur.id)) return null;
+    seen.add(cur.id);
+    if (!cur.parentId) break;
+    cur = S.chats.find((c) => c.id === cur.parentId);
+  }
+  return pid;
+}
+export function chatChildren(chatId) {
+  return S.chats.filter((c) => c.parentId === chatId);
+}
+export function chatDescendantIds(chatId) {
+  const out = [];
+  const seen = new Set([chatId]);
+  const stack = [chatId];
+  while (stack.length) {
+    const id = stack.pop();
+    for (const c of S.chats) {
+      if (c.parentId === id && !seen.has(c.id)) {
+        seen.add(c.id);
+        out.push(c.id);
+        stack.push(c.id);
+      }
+    }
+  }
+  return out;
+}
+export function chatRoot(chat) {
+  let cur = chat;
+  for (let guard = 0; cur && guard <= S.chats.length; guard++) {
+    const pid = chatParentId(cur);
+    if (!pid) break;
+    cur = S.chats.find((c) => c.id === pid) || cur;
+  }
+  return cur || chat;
+}
 // Для показа: ключи со звёздочкой идут первыми, остальные сохраняют прежний порядок.
 export function sortedKeys() {
   return [...S.keys].sort((a, b) => Number(!!b.starred) - Number(!!a.starred));
@@ -138,6 +182,7 @@ export function getChat(id) {
 export async function createChat({ title = 'Новый чат', folderId = null, chainId = null } = {}) {
   const chat = {
     id: uid('c_'),
+    parentId: null,
     title,
     folderId,
     blockIds: [],
@@ -151,6 +196,10 @@ export async function createChat({ title = 'Новый чат', folderId = null,
   return chat;
 }
 export async function removeChat(id) {
+  // Ветки не удаляем вместе с родителем: они становятся отдельными чатами.
+  for (const child of S.chats.filter((c) => c.parentId === id)) {
+    await saveChat({ ...child, parentId: null });
+  }
   const msgs = await db.byIndex('messages', 'chatId', id);
   await db.delMany('messages', msgs.map((m) => m.id));
   const imgs = msgs.flatMap((m) => m.images || []);
@@ -165,6 +214,109 @@ export async function removeChat(id) {
   S.chats = S.chats.filter((c) => c.id !== id);
   S.messages.delete(id);
   emit('chats');
+}
+// Перенести корень ветки в папку вместе со всеми потомками.
+export async function moveChatTreeToFolder(chatId, folderId) {
+  const fid = folderId || null;
+  for (const id of [chatId, ...chatDescendantIds(chatId)]) {
+    const i = S.chats.findIndex((c) => c.id === id);
+    if (i < 0) continue;
+    const rec = { ...S.chats[i], folderId: fid };
+    await db.put('chats', rec);
+    S.chats[i] = rec;
+  }
+  emit('chats');
+}
+// Вырвать дочернюю ветку из родителя; её дети остаются с ней.
+export async function detachChat(chatId) {
+  const chat = getChat(chatId);
+  if (!chat || !chatParentId(chat)) return null;
+  const parent = getChat(chat.parentId);
+  const rec = {
+    ...chat,
+    parentId: null,
+    folderId: parent ? parent.folderId || null : chat.folderId || null,
+  };
+  await saveChat(rec);
+  return rec;
+}
+function nextBranchTitle(parent) {
+  const base = String(parent.title || '').trim() || 'Чат';
+  const used = new Set(S.chats.map((c) => c.title || ''));
+  let n = 1;
+  let title = `${base} · ветка ${n}`;
+  while (used.has(title)) {
+    n++;
+    title = `${base} · ветка ${n}`;
+  }
+  return title;
+}
+// Создать дочерний чат из сообщений до beforeMessageId (сам ответ не копируется).
+export async function createBranchChat(parentId, beforeMessageId) {
+  const parent = getChat(parentId);
+  if (!parent) throw new Error('Чат не найден');
+  const list = await loadMessages(parentId);
+  const cut = list.findIndex((m) => m.id === beforeMessageId);
+  if (cut < 0) throw new Error('Сообщение не найдено');
+  const prefix = list.slice(0, cut);
+  const newId = uid('c_');
+  const now = Date.now();
+
+  // У ветки своя копия цепочки, чтобы правки в одной не меняли другую.
+  let newChainId = null;
+  const parentChain = chainForChat(parentId);
+  if (parentChain) {
+    const copy = clone(parentChain);
+    copy.id = uid('ch_');
+    copy.chatId = newId;
+    await saveChain(copy);
+    newChainId = copy.id;
+  }
+
+  // Картинки копируем, чтобы удаление родителя или его сообщений не ломало ветку.
+  const imageMap = new Map();
+  for (const m of prefix) {
+    const ids = new Set(m.images || []);
+    for (const t of m.trace || []) if (t?.imageId) ids.add(t.imageId);
+    for (const oldId of ids) {
+      if (imageMap.has(oldId)) continue;
+      const img = await db.get('images', oldId);
+      if (!img) continue;
+      const copyId = uid('img_');
+      await db.put('images', { ...img, id: copyId });
+      imageMap.set(oldId, copyId);
+    }
+  }
+
+  const msgs = prefix.map((m) => {
+    const rec = { ...clone(m), id: uid('m_'), chatId: newId };
+    if (Array.isArray(rec.images)) {
+      rec.images = rec.images.map((oldId) => imageMap.get(oldId)).filter(Boolean);
+    }
+    if (Array.isArray(rec.trace)) {
+      rec.trace = rec.trace.map((t) => (t?.imageId ? { ...t, imageId: imageMap.get(t.imageId) || null } : t));
+    }
+    return rec;
+  });
+
+  const lastUser = [...msgs].reverse().find((m) => m.role === 'user');
+  const newChat = {
+    ...parent,
+    id: newId,
+    title: nextBranchTitle(parent),
+    parentId,
+    folderId: parent.folderId || null,
+    blockIds: [...(parent.blockIds || [])],
+    chainId: newChainId,
+    createdAt: now,
+    updatedAt: now,
+    preview: (lastUser?.content || '').slice(0, 120),
+  };
+  for (const m of msgs) await db.put('messages', m);
+  S.messages.set(newId, msgs);
+  await saveChat(newChat);
+  if (msgs.length) emit('messages', newId);
+  return newChat;
 }
 export async function touchChat(id, patch = {}) {
   const c = getChat(id);

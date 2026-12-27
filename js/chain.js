@@ -3,6 +3,7 @@ import { S, keyById, chatKey, notesOf, chatReasoningEffort } from './state.js';
 import { chatOnce, streamChat, generateImage } from './providers.js';
 import { getPath, fillTemplate, safeJSON, uid, truncate } from './util.js';
 import { put as dbPut } from './db.js';
+import { regenContext } from './prompts.js';
 
 const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
 
@@ -42,6 +43,10 @@ function buildMessages(node, ctx) {
     if (r?.content) sys.push(`### Материал шага «${n?.name || id}»\n${r.content}`);
   }
   if (node.prompt) sys.push(node.prompt.trim());
+  if (ctx.regen?.note) {
+    const rc = regenContext(ctx.regen.note, ctx.regen.oldAnswer);
+    if (rc) sys.push(rc);
+  }
 
   const messages = [];
   if (sys.length) messages.push({ role: 'system', content: sys.join('\n\n') });
@@ -184,7 +189,7 @@ async function runNode(node, ctx) {
   return out;
 }
 
-export async function runChain({ chain, chat, history, userText, signal, onEvent }) {
+export async function runChain({ chain, chat, history, userText, signal, onEvent, regen }) {
   const nodes = (chain?.nodes || []).filter((n) => !n.disabled);
   if (!nodes.length) throw new Error('В цепочке нет шагов.');
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -193,7 +198,7 @@ export async function runChain({ chain, chat, history, userText, signal, onEvent
       if (!byId.has(d)) throw new Error(`Шаг «${n.name}» ссылается на удалённый шаг.`);
     }
   }
-  const ctx = { chat, history, userText, signal, onEvent, results: new Map(), byId };
+  const ctx = { chat, history, userText, signal, onEvent, regen, results: new Map(), byId };
   const pending = new Set(nodes.map((n) => n.id));
   const done = new Set();
   const trace = [];
