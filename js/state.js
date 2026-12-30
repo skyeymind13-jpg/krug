@@ -156,7 +156,15 @@ async function migrateChains() {
           Array.isArray(node.drafts) && node.drafts.length ? node.drafts : Array.isArray(node.deps) ? node.deps : [];
         for (const sid of draftSources) {
           const dep = nodes.find((x) => x.id === sid);
-          if (dep?.draftCode) add(dep.draftCode);
+          if (!dep || dep.type !== 'ai') continue;
+          // Раньше ссылка на зависимость могла брать результат любого шага.
+          // Чтобы сохранить это, шагу без черновика назначаем код 3xx и
+          // копию результата в черновик (его основной вывод не меняется).
+          if (!dep.draftCode) {
+            dep.draftCode = nextCode('3', usedDrafts);
+            usedDrafts.add(dep.draftCode);
+          }
+          add(dep.draftCode);
         }
         node.sourceCodes = codes;
       } else {
