@@ -5,6 +5,7 @@ import { renderChat } from './views/chat.js';
 import { renderSettings } from './views/settings.js';
 import { renderBlocks, renderNotebooks, renderNotebook } from './views/library.js';
 import { renderChainEditor } from './views/chains.js';
+import { renderScriptwriter } from './views/scriptwriter.js';
 import { icon, toast } from './ui.js';
 import { esc } from './util.js';
 
@@ -12,6 +13,7 @@ const view = document.getElementById('view');
 
 function welcome() {
   const hasKey = !!defaultKey();
+  const lastChat = S.chats.find((c) => c.kind !== 'scriptwriter');
   view.innerHTML = `
   <div class="welcome">
     <div class="welcome-inner">
@@ -21,7 +23,7 @@ function welcome() {
       ${!hasKey ? `<div class="notice warn">${icon('key', 16)}<div>Пока не добавлен ключ доступа. Без него ИИ не ответит. <button class="link" id="w-go">Добавить ключ</button></div></div>` : ''}
       <div class="welcome-actions">
         <button class="btn btn-primary" id="w-new">${icon('plus', 16)} Новый чат</button>
-        ${S.chats[0] ? `<button class="btn" id="w-last">Продолжить: ${esc(S.chats[0].title)}</button>` : ''}
+        ${lastChat ? `<button class="btn" id="w-last">Продолжить: ${esc(lastChat.title)}</button>` : ''}
       </div>
       <div class="welcome-cards">
         <button class="w-card" data-go="/blocks">${icon('book', 20)}<b>Блоки</b><span>Инструкции и лор, общие для чатов</span></button>
@@ -35,7 +37,7 @@ function welcome() {
     const c = await createChat({ title: 'Новый чат' });
     navigate('/chat/' + c.id);
   });
-  view.querySelector('#w-last')?.addEventListener('click', () => navigate('/chat/' + S.chats[0].id));
+  view.querySelector('#w-last')?.addEventListener('click', () => navigate('/chat/' + lastChat.id));
   view.querySelector('#w-go')?.addEventListener('click', () => navigate('/settings'));
   view.querySelectorAll('[data-go]').forEach((b) => (b.onclick = () => navigate(b.dataset.go)));
 }
@@ -51,6 +53,7 @@ async function route(r) {
     if (head === 'notebooks' && arg) return renderNotebook(view, arg);
     if (head === 'notebooks') return renderNotebooks(view);
     if (head === 'chain' && arg) return await renderChainEditor(view, arg);
+    if (head === 'scriptwriter' && arg) return await renderScriptwriter(view, arg);
     welcome();
   } catch (e) {
     console.error(e);
@@ -58,6 +61,7 @@ async function route(r) {
   }
   const chatId = r.parts[0] === 'chat' ? r.parts[1] : null;
   if (chatId) document.title = (S.chats.find((c) => c.id === chatId)?.title || 'Круг') + ' — Круг';
+  else if (r.parts[0] === 'scriptwriter') document.title = 'Сценарист — Круг';
   else document.title = 'Круг';
 }
 

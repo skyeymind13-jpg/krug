@@ -70,13 +70,14 @@ function group(title, chats, folderId, renderChat) {
 export function renderSidebar() {
   const el = document.getElementById('sidebar');
   if (!el) return;
+  const chats = S.chats.filter((c) => c.kind !== 'scriptwriter');
   const q = filter.trim().toLowerCase();
   const visible = (c) => !q || (c.title || '').toLowerCase().includes(q) || (c.preview || '').toLowerCase().includes(q);
   const route = parseRoute();
   const navActive = (name) => (route.parts[0] === name ? 'active' : '');
   const byParent = new Map();
   const roots = [];
-  for (const c of S.chats) {
+  for (const c of chats) {
     const pid = chatParentId(c);
     if (pid) {
       if (!byParent.has(pid)) byParent.set(pid, []);
@@ -85,7 +86,7 @@ export function renderSidebar() {
       roots.push(c);
     }
   }
-  const filtered = q ? S.chats.filter(visible) : null;
+  const filtered = q ? chats.filter(visible) : null;
   const folderOf = (c) => chatRoot(c)?.folderId || null;
   const chatsInFolder = (fid) =>
     filtered ? filtered.filter((c) => folderOf(c) === fid) : roots.filter((c) => (c.folderId || null) === fid);
@@ -107,7 +108,7 @@ export function renderSidebar() {
       <input id="side-search" placeholder="Поиск по чатам" value="${esc(filter)}">
     </div>
     ${
-      S.chats.length
+      chats.length
         ? `<button type="button" class="side-continue" id="continue-chat" title="Открыть самый недавний чат">${icon('play', 16)}<span>Продолжить</span></button>`
         : ''
     }
@@ -119,7 +120,7 @@ export function renderSidebar() {
     ${(() => {
       const last = S.settings.lastExportAt || 0;
       const days = Math.floor((Date.now() - last) / 86400000);
-      const need = S.chats.length && (!last || days >= 14);
+      const need = chats.length && (!last || days >= 14);
       return need
         ? `<button class="side-backup" id="backup-nudge">${icon('download', 15)}<span>${last ? 'Копия не сохранена ' + days + ' дн.' : 'Сохраните резервную копию'}</span></button>`
         : '';
@@ -138,7 +139,7 @@ export function renderSidebar() {
     navigate('/chat/' + c.id);
   };
   el.querySelector('#continue-chat')?.addEventListener('click', () => {
-    const last = S.chats[0];
+    const last = chats[0];
     if (!last) return;
     navigate('/chat/' + last.id);
     document.body.classList.remove('drawer-open');

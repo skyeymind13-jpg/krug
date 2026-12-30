@@ -22,8 +22,10 @@ import {
   on,
 } from '../state.js';
 import { streamChat, keyLabel, listModelCatalog, reasoningSupport, effortLabel } from '../providers.js';
-import { runChain, templates } from '../chain.js';
-import { regenInstruction } from '../prompts.js';
+import { runChain } from '../chain.js';
+import { chainTemplates, templateLabel } from '../templates.js';
+import { newRegenAttempt, regenInstruction } from '../prompts.js';
+import { runVisualizer, PERCHANCE_URL } from '../visualizer.js';
 import { renderMD, enhanceMD } from '../md.js';
 import {
   esc,
@@ -103,6 +105,9 @@ export async function renderChat(root, chatId) {
     return;
   }
   await loadMessages(chatId);
+  try {
+    localStorage.setItem('krug:lastChat', chatId);
+  } catch {}
   current = { chatId, controller: null, streaming: false };
 
   const chain = chainForChat(chatId);
@@ -119,6 +124,7 @@ export async function renderChat(root, chatId) {
           <button class="pill model-pill" id="model-btn" title="Модель и усилие размышлений" aria-label="Модель и усилие размышлений: ${esc(modelTitle(chat))}">${icon('spark', 16)}<span class="model-pill-txt">${esc(modelPair(chat))}</span>${icon('chevron', 14, 'model-pill-chev')}</button>
           <button class="pill" id="blocks-btn" title="Системные блоки">${icon('layers', 16)}<span class="pill-txt">Блоки</span>${blocksCount ? `<span class="badge">${blocksCount}</span>` : ''}</button>
           <button class="pill" id="chain-btn" title="Цепочка шагов">${icon('branch', 16)}<span class="pill-txt">${chain ? 'Цепочка' : 'Цепочка'}</span></button>
+          <button class="pill" id="script-btn" title="Диалог со сценаристом">${icon('book', 16)}<span class="pill-txt">Сценарист</span></button>
           <button class="icon-btn" id="save-chat-btn" title="Сохранить чат (копию для экспериментов)" aria-label="Сохранить чат (копию для экспериментов)">${icon('save', 18)}</button>
           <button class="icon-btn" id="chat-menu" title="Ещё">${icon('more', 20)}</button>
         </div>
@@ -166,6 +172,7 @@ function bind(root, chat) {
   root.querySelector('#model-btn').onclick = () => openModelSettings(chatId, root);
   root.querySelector('#blocks-btn').onclick = () => openBlocks(chatId);
   root.querySelector('#chain-btn').onclick = () => openChainMenu(chatId);
+  root.querySelector('#script-btn').onclick = () => navigate('/scriptwriter/' + chatId);
   root.querySelector('#save-chat-btn').onclick = () => saveChatCopy(chatId);
 
   const form = root.querySelector('#composer');
@@ -331,12 +338,16 @@ function openDrafts(msg) {
       const meta = [statusMap[t.status] || t.status, t.ms ? fmtDuration(t.ms) : ''].filter(Boolean).join(' · ');
       const img = t.imageId ? `<div class="draft-img" data-draft-img="${t.imageId}"></div>` : '';
       const json = t.json ? `<details class="draft-json"><summary>данные (JSON)</summary><pre>${esc(JSON.stringify(t.json, null, 2))}</pre></details>` : '';
+      const perchance =
+        t.type === 'visualizer' && t.status === 'ok' && t.content && /промт кадра/i.test(t.name || '')
+          ? `<div class="draft-actions"><button class="btn btn-sm" data-perchance="${esc(t.id)}">${icon('link', 14)} Скопировать промт и открыть Perchance</button></div>`
+          : '';
       return `<div class="draft ${t.status}">
-        <div class="draft-head"><b>${esc(t.name || 'шаг')}</b><span class="draft-meta">${meta}</span></div>
+        <div class="draft-head"><b>${esc([t.code, t.name].filter(Boolean).join(' '))}</b><span class="draft-meta">${meta}</span></div>
         ${t.reason ? `<div class="draft-reason">${esc(t.reason)}</div>` : ''}
         ${t.error ? `<div class="msg-errbox">${esc(t.error)}</div>` : ''}
         ${t.content ? `<div class="md draft-body">${renderMD(t.content)}</div>` : ''}
-        ${img}${json}
+        ${perchance}${img}${json}
       </div>`;
     })
     .join('');
@@ -346,6 +357,15 @@ function openDrafts(msg) {
     size: 'lg',
   });
   m.body.querySelectorAll('.md').forEach((el) => enhanceMD(el));
+  m.body.querySelectorAll('[data-perchance]').forEach((btn) => {
+    btn.onclick = () => {
+      const t = (msg.trace || []).find((x) => x.id === btn.dataset.perchance);
+      if (!t) return;
+      navigator.clipboard?.writeText(t.content || '');
+      window.open(PERCHANCE_URL, '_blank', 'noopener');
+      toast('Промт скопирован — вставьте его в Perchance');
+    };
+  });
   m.body.querySelectorAll('[data-draft-img]').forEach(async (n) => {
     const img = await dbGet('images', n.dataset.draftImg);
     if (!img) return;
@@ -426,19 +446,42 @@ async function runPlain(chatId, text, regen = null, opts = {}) {
   if (sys) messages.push({ role: 'system', content: sys });
   for (const m of history.slice(-limit)) messages.push({ role: m.role, content: m.content });
   messages.push({ role: 'user', content: text });
-  if (regen?.note) {
+  if (regen) {
     // Старый ответ показываем модели только как материал для переработки;
     // в самой переписке чата его уже нет.
     if (String(regen.oldAnswer || '').trim()) {
       messages.push({ role: 'assistant', content: regen.oldAnswer });
     }
-    messages.push({ role: 'user', content: regenInstruction(regen.note) });
+    messages.push({
+      role: 'user',
+      content: regenInstruction(regen.note || '', { marker: regen.marker, seed: regen.seed }),
+    });
   }
   const key = chatKey(chat);
-  await generate(chatId, { messages, key, chainName: null, reasoningEffort: chatReasoningEffort(chat), targetMessageId: opts.targetMessageId || null });
+  await generate(chatId, {
+    messages,
+    key,
+    chainName: null,
+    reasoningEffort: chatReasoningEffort(chat),
+    targetMessageId: opts.targetMessageId || null,
+    seed: regen?.seed,
+    regen,
+  });
 }
 
-async function generate(chatId, { messages, key, chainName, reasoningEffort, targetMessageId = null }) {
+function regenPatch(assistant, regen) {
+  if (!regen) return {};
+  const history = Array.isArray(assistant?.regenHistory) ? assistant.regenHistory : [];
+  return {
+    regenNote: regen.note || '',
+    regenHistory: [
+      ...history,
+      { note: regen.note || '', marker: regen.marker || '', seed: regen.seed ?? null, at: Date.now() },
+    ].slice(-50),
+  };
+}
+
+async function generate(chatId, { messages, key, chainName, reasoningEffort, targetMessageId = null, seed, regen = null }) {
   setBusy(true);
   const controller = new AbortController();
   current.controller = controller;
@@ -448,9 +491,15 @@ async function generate(chatId, { messages, key, chainName, reasoningEffort, tar
       // Регенерация в существующем сообщении: его место и хронология не меняются.
       assistant = messagesOf(chatId).find((m) => m.id === targetMessageId);
       if (!assistant) throw new Error('Сообщение для регенерации не найдено');
-      await updateMessage(assistant.id, chatId, { content: '', reasoning: '', error: null, stopped: false });
+      await updateMessage(assistant.id, chatId, {
+        content: '',
+        reasoning: '',
+        error: null,
+        stopped: false,
+        ...regenPatch(assistant, regen),
+      });
     } else {
-      assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName });
+      assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName, ...regenPatch(null, regen) });
     }
     renderMessages();
     const bodyEl = () => document.querySelector(`[data-id="${assistant.id}"] .msg-body`);
@@ -466,6 +515,7 @@ async function generate(chatId, { messages, key, chainName, reasoningEffort, tar
       messages,
       signal: controller.signal,
       reasoningEffort,
+      seed,
       onDelta: ({ content }) => {
         if (!content) return;
         acc += content;
@@ -524,9 +574,23 @@ async function runWithChain(chatId, text, chain, regen = null, opts = {}) {
     if (opts.targetMessageId) {
       assistant = messagesOf(chatId).find((m) => m.id === opts.targetMessageId);
       if (!assistant) throw new Error('Сообщение для регенерации не найдено');
-      await updateMessage(assistant.id, chatId, { content: '', trace: [], images: [], error: null, reasoning: '', stopped: false });
+      await updateMessage(assistant.id, chatId, {
+        content: '',
+        trace: [],
+        images: [],
+        error: null,
+        reasoning: '',
+        stopped: false,
+        ...regenPatch(assistant, regen),
+      });
     } else {
-      assistant = await addMessage({ chatId, role: 'assistant', content: '', chainName: chain.name });
+      assistant = await addMessage({
+        chatId,
+        role: 'assistant',
+        content: '',
+        chainName: chain.name,
+        ...regenPatch(null, regen),
+      });
     }
     renderMessages();
     const total = (chain.nodes || []).filter((n) => !n.disabled).length;
@@ -539,7 +603,15 @@ async function runWithChain(chatId, text, chain, regen = null, opts = {}) {
       history,
       userText: text,
       signal: controller.signal,
-      regen: regen?.note ? { note: regen.note, oldAnswer: regen.oldAnswer || '' } : null,
+      regen: regen
+        ? {
+            note: regen.note || '',
+            oldAnswer: regen.oldAnswer || '',
+            oldByCode: regen.oldByCode || {},
+            marker: regen.marker || '',
+            seed: regen.seed,
+          }
+        : null,
       onEvent: (ev) => {
         if (ev.type === 'node') {
           if (ev.status === 'start') {
@@ -556,10 +628,43 @@ async function runWithChain(chatId, text, chain, regen = null, opts = {}) {
         if (ev.type === 'status') showStatus(`<span class="spin"></span> ${esc(ev.text)}`);
       },
     });
+    if (res.drafts) await saveChain({ ...chain, drafts: res.drafts });
+    let viz = { images: [], trace: [] };
+    if (chain.visualizer?.enabled && res.answer) {
+      try {
+        viz = await runVisualizer({
+          chain,
+          chat,
+          answer: res.answer,
+          trace: res.trace,
+          history,
+          userText: text,
+          signal: controller.signal,
+          onEvent: (ev) => {
+            if (ev.type === 'status') showStatus(`<span class="spin"></span> ${esc(ev.text)}`);
+          },
+        });
+      } catch (e) {
+        if (e?.name === 'AbortError' || controller.signal.aborted) throw e;
+        viz = {
+          images: [],
+          trace: [
+            {
+              id: 'viz_error',
+              code: 'виз',
+              name: 'Визуализатор',
+              type: 'visualizer',
+              status: 'error',
+              error: e.message || 'Ошибка визуализатора',
+            },
+          ],
+        };
+      }
+    }
     await updateMessage(assistant.id, chatId, {
       content: res.answer || '',
-      trace: res.trace,
-      images: res.images || [],
+      trace: [...(res.trace || []), ...(viz.trace || [])],
+      images: [...(res.images || []), ...(viz.images || [])],
       error: res.answer ? null : 'Цепочка не дала текста игроку. Проверьте, у какого шага выбрано «Ответ игроку».',
     });
   } catch (e) {
@@ -612,18 +717,30 @@ async function regenerateWithDialog(msg, chatId) {
   const text = list[userIdx].content;
   const willBranch = i < list.length - 1;
   const note = await promptDlg('Регенерировать ответ', {
+    value: msg.regenNote || '',
     multiline: true,
     rows: 6,
     placeholder: 'Замечание к ответу — что исправить или изменить? (необязательно)',
     ok: 'Регенерировать',
     allowEmpty: true,
     hint: willBranch
-      ? 'Этот ответ не последний: новый ответ появится в дочерней ветке, а текущий чат останется прежним. Замечание можно не писать.'
-      : 'Ответ будет заменён новым в этом чате. Замечание можно не писать.',
+      ? 'Этот ответ не последний: новый ответ появится в дочерней ветке, а текущий чат останется прежним. Прошлые указания сохранены в поле; замечание можно не писать. Метка и зерно добавляются автоматически.'
+      : 'Ответ будет заменён новым в этом чате. Прошлые указания сохранены в поле; замечание можно не писать. Метка и зерно добавляются автоматически.',
   });
   if (note === null || current?.streaming) return;
   const clean = note.trim();
-  const regen = clean ? { note: clean, oldAnswer: msg.content || '' } : null;
+  const oldByCode = {};
+  for (const t of msg.trace || []) {
+    if (t?.code) oldByCode[t.code] = t.content || '';
+  }
+  const attempt = newRegenAttempt();
+  const regen = {
+    note: clean,
+    oldAnswer: msg.content || '',
+    oldByCode,
+    marker: attempt.marker,
+    seed: attempt.seed,
+  };
   if (!willBranch) {
     await regenerateInPlace(msg, chatId, regen);
     return;
@@ -902,6 +1019,7 @@ function chatMenu(anchor, chatId) {
     { label: 'Папка…', icon: 'folder', onClick: () => moveChat(chat) },
     { label: 'Сохранить чат (копию)', icon: 'save', onClick: () => saveChatCopy(chatId) },
     { label: 'Экспорт чата (.md)', icon: 'download', onClick: () => exportChat(chatId) },
+    { label: 'Диалог со сценаристом', icon: 'book', onClick: () => navigate('/scriptwriter/' + chatId) },
     {
       label: 'Очистить переписку',
       icon: 'refresh',
@@ -934,6 +1052,17 @@ async function saveChatCopy(chatId) {
 }
 
 // ---------- Цепочки ----------
+function chainTemplateContext(chatId) {
+  const chat = getChat(chatId);
+  return {
+    npcNotebookId: S.notebooks.find((n) => n.name === 'НПС')?.id,
+    worldNotebookId: S.notebooks.find((n) => n.name === 'Глобальные события')?.id,
+    blockCodes: (chat?.blockIds || [])
+      .map((id) => S.blocks.find((b) => b.id === id)?.code)
+      .filter(Boolean),
+  };
+}
+
 function openChainMenu(chatId) {
   const chat = getChat(chatId);
   const chain = chainForChat(chatId);
@@ -944,10 +1073,10 @@ function openChainMenu(chatId) {
          <button class="btn" data-off>Отключить (обычный ответ)</button>
        </div>`
     : `<p class="modal-text">Обычный режим: одно сообщение — один ответ. Цепочка позволяет прогнать сообщение через несколько ИИ-шагов: черновик, блокноты, ветки, картинки.</p>
-       <div class="tpl-list">${templates({ npcNotebookId: S.notebooks.find((n) => n.name === 'НПС')?.id, worldNotebookId: S.notebooks.find((n) => n.name === 'Глобальные события')?.id })
+       <div class="tpl-list">${chainTemplates(chainTemplateContext(chatId))
          .map(
            (t) => `<button class="tpl" data-tpl="${t.key}">
-             <div class="tpl-name">${esc(t.name)}</div>
+             <div class="tpl-name">${esc(templateLabel(t))}</div>
              <div class="tpl-about">${esc(t.about)}</div>
            </button>`
          )
@@ -973,14 +1102,12 @@ function openChainMenu(chatId) {
   });
   m.el.querySelectorAll('[data-tpl]').forEach((btn) => {
     btn.onclick = async () => {
-      let npcId = S.notebooks.find((n) => n.name === 'НПС')?.id;
-      let worldId = S.notebooks.find((n) => n.name === 'Глобальные события')?.id;
       if (['notebooks', 'images'].includes(btn.dataset.tpl)) {
-        npcId = await ensureNotebook('НПС');
-        worldId = await ensureNotebook('Глобальные события');
+        await ensureNotebook('НПС');
+        await ensureNotebook('Глобальные события');
       }
-      const t = templates({ npcNotebookId: npcId, worldNotebookId: worldId }).find((x) => x.key === btn.dataset.tpl);
-      const ch = await saveChain({ chatId, name: t.name, nodes: t.nodes });
+      const t = chainTemplates(chainTemplateContext(chatId)).find((x) => x.key === btn.dataset.tpl);
+      const ch = await saveChain({ chatId, name: t.name, nodes: t.nodes, visualizer: t.visualizer || { enabled: false } });
       await saveChat({ ...getChat(chatId), chainId: ch.id });
       m.close();
       toast('Цепочка создана');

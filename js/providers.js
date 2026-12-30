@@ -54,6 +54,7 @@ export const PRESETS = {
 
 export const IMAGE_PRESETS = {
   pollinations: { label: 'Pollinations (бесплатно, без ключа)', kind: 'pollinations' },
+  aihorde: { label: 'AI Horde (бесплатно, без ключа, очередь)', kind: 'aihorde' },
   openai: { label: 'OpenAI / совместимый (ключ)', kind: 'openai' },
 };
 
@@ -120,10 +121,12 @@ export function reasoningSupport(key, model, catalog = []) {
   return fallbackReasoning(key, model) || { known: false, efforts: [], canDisable: false, defaultEffort: null };
 }
 
-function chatBody(model, messages, stream, reasoningEffort) {
+function chatBody(model, messages, stream, reasoningEffort, seed) {
   const body = { model, messages, stream };
   const effort = typeof reasoningEffort === 'string' ? reasoningEffort.trim() : '';
   if (effort && effort !== 'auto') body.reasoning_effort = effort;
+  const s = seed === null || seed === undefined || seed === '' ? NaN : Number(seed);
+  if (Number.isFinite(s)) body.seed = Math.abs(Math.trunc(s)) % 2147483647;
   return body;
 }
 
@@ -185,9 +188,9 @@ function extractDelta(j) {
   };
 }
 
-async function streamRequest({ key, messages, signal, onDelta, reasoningEffort }) {
+async function streamRequest({ key, messages, signal, onDelta, reasoningEffort, seed }) {
   const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
-  const body = chatBody(key.model, messages, true, reasoningEffort);
+  let body = chatBody(key.model, messages, true, reasoningEffort, seed);
   let res;
   try {
     res = await fetch(url, {
@@ -199,6 +202,24 @@ async function streamRequest({ key, messages, signal, onDelta, reasoningEffort }
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     throw new ApiError(humanError(e, key));
+  }
+  // Не все OpenAI-совместимые сервисы принимают поле seed. Если сервис
+  // отклонил запрос из-за него, повторяем без seed; метка попытки в тексте
+  // запроса при этом остаётся и делает запрос новым.
+  if (!res.ok && body.seed !== undefined && [400, 422].includes(res.status)) {
+    await readError(res).catch(() => '');
+    body = chatBody(key.model, messages, true, reasoningEffort);
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: authHeaders(key),
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new ApiError(humanError(e, key));
+    }
   }
   if (!res.ok) {
     const detail = await readError(res);
@@ -262,11 +283,11 @@ export async function streamChat(opts) {
   return streamRequest(opts);
 }
 
-export async function chatOnce({ key, messages, signal, reasoningEffort }) {
+export async function chatOnce({ key, messages, signal, reasoningEffort, seed }) {
   let content = '';
   let reasoning = '';
   const url = withProxy(key, joinURL(key.baseUrl, '/chat/completions'));
-  const body = chatBody(key.model, messages, false, reasoningEffort);
+  let body = chatBody(key.model, messages, false, reasoningEffort, seed);
   let res;
   try {
     res = await fetch(url, {
@@ -278,6 +299,21 @@ export async function chatOnce({ key, messages, signal, reasoningEffort }) {
   } catch (e) {
     if (e.name === 'AbortError') throw e;
     throw new ApiError(humanError(e, key));
+  }
+  if (!res.ok && body.seed !== undefined && [400, 422].includes(res.status)) {
+    await readError(res).catch(() => '');
+    body = chatBody(key.model, messages, false, reasoningEffort);
+    try {
+      res = await fetch(url, {
+        method: 'POST',
+        headers: authHeaders(key),
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (e) {
+      if (e.name === 'AbortError') throw e;
+      throw new ApiError(humanError(e, key));
+    }
   }
   if (!res.ok) {
     const detail = await readError(res);
@@ -318,26 +354,109 @@ export async function testKey(key) {
 }
 
 // ---------- Картинки ----------
-export async function generateImage({ provider, key, prompt, size = 1024, seed }) {
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function waitAbortable(ms, signal) {
+  if (!signal) return sleep(ms);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) return reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+async function imageFromAIHorde({ prompt, width, height, model, signal }) {
+  const headers = { 'Content-Type': 'application/json', apikey: '0000000000' };
+  const submit = await fetch('https://aihorde.net/api/v2/generate/async', {
+    method: 'POST',
+    headers,
+    signal,
+    body: JSON.stringify({
+      prompt,
+      params: {
+        width: Math.max(64, Math.min(3072, Math.round(width / 64) * 64)),
+        height: Math.max(64, Math.min(3072, Math.round(height / 64) * 64)),
+        steps: 20,
+        cfg_scale: 7,
+        sampler_name: 'k_euler',
+        n: 1,
+      },
+      models: model ? [model] : [],
+      r2: true,
+      nsfw: false,
+      censor_nsfw: true,
+    }),
+  });
+  if (!submit.ok) {
+    const detail = await readError(submit);
+    throw new ApiError('AI Horde не принял запрос (' + submit.status + '): ' + detail, submit.status, detail);
+  }
+  const job = await submit.json();
+  if (!job?.id) throw new ApiError('AI Horde не вернул номер задания.');
+  for (let i = 0; i < 200; i++) {
+    if (signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+    const chk = await fetch(`https://aihorde.net/api/v2/generate/check/${job.id}`, { signal });
+    const state = await chk.json().catch(() => null);
+    if (!chk.ok) throw new ApiError('AI Horde: ошибка проверки задания', chk.status);
+    if (state?.faulted) throw new ApiError('AI Horde не смог сгенерировать картинку.');
+    if (state?.done) {
+      const st = await fetch(`https://aihorde.net/api/v2/generate/status/${job.id}`, { signal });
+      if (!st.ok) throw new ApiError('AI Horde: не удалось получить результат', st.status);
+      const data = await st.json();
+      const gen = data?.generations?.[0];
+      if (!gen?.img) throw new ApiError('AI Horde вернул пустую картинку.');
+      const imgRes = await fetch(gen.img.startsWith('http') ? gen.img : `https://aihorde.net${gen.img}`, { signal });
+      if (!imgRes.ok) throw new ApiError('AI Horde: картинка не скачалась.', imgRes.status);
+      return await imgRes.blob();
+    }
+    await waitAbortable(2500, signal);
+  }
+  throw new ApiError('AI Horde слишком долго не отвечает.');
+}
+
+export async function generateImage({ provider, key, prompt, size = 1024, width, height, seed, model, signal }) {
+  const w = Math.max(64, Number(width) || Number(size) || 1024);
+  const h = Math.max(64, Number(height) || Number(size) || 1024);
   if (provider === 'pollinations') {
     const s = seed || Math.floor(Math.random() * 1e9);
-    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=${size}&height=${size}&nologo=true&seed=${s}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new ApiError('Не удалось сгенерировать картинку (' + res.status + ')', res.status);
+    const p = new URLSearchParams({ width: String(w), height: String(h), nologo: 'true', seed: String(s) });
+    if (model) p.set('model', model);
+    const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?${p.toString()}`;
+    const res = await fetch(url, { signal });
+    if (!res.ok) {
+      const detail = await readError(res);
+      throw new ApiError('Не удалось сгенерировать картинку Pollinations (' + res.status + ')' + (detail ? ': ' + detail : ''), res.status, detail);
+    }
     return await res.blob();
   }
+  if (provider === 'aihorde') {
+    return imageFromAIHorde({ prompt, width: w, height: h, model, signal });
+  }
   // OpenAI-совместимый
+  if (!key) throw new ApiError('Не выбран ключ для сервиса картинок.');
   const url = withProxy(key, joinURL(key.baseUrl, '/images/generations'));
+  const imgModel =
+    model ||
+    (String(key?.model || '').match(/gpt-image|dall-e|image/i) ? key.model : 'gpt-image-1');
   const body = {
-    model: key.model || 'gpt-image-1',
+    model: imgModel,
     prompt,
-    size: `${size}x${size}`,
+    size: `${w}x${h}`,
     n: 1,
   };
+  if (seed) body.seed = Number(seed) % 2147483647;
   const res = await fetch(url, {
     method: 'POST',
     headers: authHeaders(key),
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) {
     const detail = await readError(res);

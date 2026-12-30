@@ -4,6 +4,7 @@ import { exportAll, storageInfo } from '../db.js';
 import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
 import { esc, download, bytesHuman, fmtWhen, clone } from '../util.js';
 import { renderSidebar } from './sidebar.js';
+import { goToChat } from '../router.js';
 
 function keyCard(k) {
   const p = PRESETS[k.provider] || PRESETS.custom;
@@ -30,6 +31,7 @@ export async function renderSettings(root) {
     <header class="page-head">
       <button class="icon-btn only-mobile" onclick="document.body.classList.toggle('drawer-open')">${icon('menu', 20)}</button>
       <h1>Настройки</h1>
+      <button class="btn btn-sm" id="to-chat">${icon('chat', 15)} В чат</button>
     </header>
 
     <section class="card">
@@ -75,7 +77,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.3.3</b></div>
+      <div class="about-row"><span>Версия</span><b>1.4.0</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>
@@ -85,6 +87,7 @@ export async function renderSettings(root) {
   </div>`;
 
   root.querySelector('#add-key').onclick = () => keyForm();
+  root.querySelector('#to-chat').onclick = goToChat;
   root.querySelectorAll('[data-star]').forEach(
     (b) =>
       (b.onclick = async () => {

@@ -1,5 +1,6 @@
 import * as db from './db.js';
 import { uid, clone } from './util.js';
+import { nextCode, normCode, normSourceCode } from './codes.js';
 
 export const S = {
   settings: { id: 'app', defaultKeyId: null, lastExportAt: null, onboarded: false },
@@ -50,6 +51,188 @@ export async function boot() {
   S.notebooks = notebooks.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   S.notes = notes;
   S.chains = chains;
+  await migrateCodes();
+}
+
+// ---------- Трёхзначные коды сущностей ----------
+// Старые записи не имели кодов. Назначаем их при загрузке один раз и
+// переводим прежние ссылки (по внутренним id) в пользовательские коды.
+async function migrateEntityCodes(items, prefix, store) {
+  const used = new Set();
+  for (const item of items) {
+    const parsed = normCode(item.code, prefix);
+    let code = parsed;
+    if (!code || used.has(code)) code = nextCode(prefix, used);
+    if (item.code !== code) {
+      item.code = code;
+      await db.put(store, item);
+    }
+    used.add(code);
+  }
+}
+
+function nodeDraftSlot(chain, node) {
+  const code = node?.draftCode;
+  if (!code) return null;
+  if (!chain.drafts || typeof chain.drafts !== 'object' || Array.isArray(chain.drafts)) chain.drafts = {};
+  let slot = chain.drafts[code];
+  if (!slot || typeof slot !== 'object') slot = {};
+  chain.drafts[code] = {
+    code,
+    title: slot.title || node.name || '',
+    producerNodeId: node.id,
+    content: typeof slot.content === 'string' ? slot.content : '',
+    updatedAt: slot.updatedAt || 0,
+  };
+  return chain.drafts[code];
+}
+
+async function migrateChains() {
+  const blockById = new Map(S.blocks.map((b) => [b.id, b]));
+  const notebookById = new Map(S.notebooks.map((n) => [n.id, n]));
+  for (const chain of S.chains) {
+    const before = JSON.stringify(chain);
+    const nodes = Array.isArray(chain.nodes) ? chain.nodes : [];
+    const chat = S.chats.find((c) => c.id === chain.chatId) || null;
+
+    // 1. Коды шагов 0xx внутри цепочки.
+    const usedSteps = new Set();
+    for (const node of nodes) {
+      let code = normCode(node.code, '0');
+      if (!code || usedSteps.has(code)) code = nextCode('0', usedSteps);
+      node.code = code;
+      usedSteps.add(code);
+    }
+
+    // 2. Черновики 3xx и блокноты 2xx, назначенные шагам.
+    const usedDrafts = new Set();
+    const usedNotebookOutputs = new Set();
+    for (const node of nodes) {
+      if (node.type !== 'ai') continue;
+      let dc = normCode(node.draftCode, '3');
+      if (node.output === 'draft' && (!dc || usedDrafts.has(dc))) dc = nextCode('3', usedDrafts);
+      if (dc && usedDrafts.has(dc)) dc = nextCode('3', usedDrafts);
+      if (dc) {
+        node.draftCode = dc;
+        usedDrafts.add(dc);
+      } else {
+        node.draftCode = null;
+      }
+      if (node.output === 'notebook') {
+        let nc = normCode(node.notebookCode, '2');
+        if (!nc && node.notebookId) nc = notebookById.get(node.notebookId)?.code || null;
+        if (nc) {
+          node.notebookCode = nc;
+          usedNotebookOutputs.add(nc);
+        }
+      } else if (node.notebookCode) {
+        node.notebookCode = normCode(node.notebookCode, '2');
+      }
+      const also =
+        normCode(node.alsoNotebookCode, '2') ||
+        (node.alsoNotebook ? notebookById.get(node.alsoNotebook)?.code : null) ||
+        null;
+      if (also) node.alsoNotebookCode = also;
+      else delete node.alsoNotebookCode;
+      if (typeof node.historyEnabled !== 'boolean') {
+        node.historyEnabled = !(node.history !== undefined && Number(node.history) <= 0);
+      }
+    }
+
+    // 3. Старые списки блоков/блокнотов/черновиков -> список кодов 1xx/2xx/3xx.
+    for (const node of nodes) {
+      if (node.type !== 'ai') continue;
+      if (!Array.isArray(node.sourceCodes)) {
+        const codes = [];
+        const add = (c) => {
+          const code = normSourceCode(c);
+          if (code && !codes.includes(code)) codes.push(code);
+        };
+        if (node.useBlocks !== false) {
+          for (const bid of chat?.blockIds || []) add(blockById.get(bid)?.code);
+        }
+        for (const ref of node.notebooks || []) add(notebookById.get(ref?.notebookId)?.code);
+        const draftSources =
+          Array.isArray(node.drafts) && node.drafts.length ? node.drafts : Array.isArray(node.deps) ? node.deps : [];
+        for (const sid of draftSources) {
+          const dep = nodes.find((x) => x.id === sid);
+          if (dep?.draftCode) add(dep.draftCode);
+        }
+        node.sourceCodes = codes;
+      } else {
+        node.sourceCodes = [...new Set(node.sourceCodes.map(normSourceCode).filter(Boolean))];
+      }
+      delete node.useBlocks;
+      delete node.notebooks;
+      delete node.drafts;
+      delete node.alsoNotebook;
+    }
+
+    // 4. Условия раньше ссылались на внутренний id шага; основной теперь код.
+    const idToCode = new Map(nodes.map((x) => [x.id, x.code]));
+    for (const node of nodes) {
+      if (node.type === 'condition') {
+        if (!node.sourceCode) {
+          const src = nodes.find((x) => x.id === node.sourceId);
+          if (src) node.sourceCode = src.code;
+        }
+        node.sourceCode = normCode(node.sourceCode, '0');
+      }
+      if (typeof node.prompt === 'string' && node.prompt.includes('{{')) {
+        node.prompt = node.prompt
+          .replace(/\{\{\s*json:([^}.\s]+)\./g, (m, id) => {
+            const code = idToCode.get(id);
+            return code ? `{{json:${code}.` : m;
+          })
+          .replace(/\{\{\s*draft:([^}\s]+)\s*\}\}/g, (m, id) => {
+            const dep = nodes.find((x) => x.id === id);
+            return dep?.draftCode ? `{{draft:${dep.draftCode}}}` : m;
+          });
+      }
+    }
+
+    // 5. Заводим слоты черновиков для всех шагов, которые их создают.
+    for (const node of nodes) {
+      if (node.type === 'ai' && node.draftCode) nodeDraftSlot(chain, node);
+    }
+
+    if (JSON.stringify(chain) !== before) await db.put('chains', chain);
+  }
+}
+
+async function migrateCodes() {
+  await migrateEntityCodes(S.blocks, '1', 'blocks');
+  await migrateEntityCodes(S.notebooks, '2', 'notebooks');
+  await migrateChains();
+}
+
+export function blockByCode(code) {
+  return S.blocks.find((b) => b.code === code) || null;
+}
+
+export function notebookByCode(code) {
+  return S.notebooks.find((n) => n.code === code) || null;
+}
+
+// Если код блока/блокнота меняют вручную, ссылки в шагах цепочек
+// переносятся на новый код, чтобы доступ к материалу не потерялся.
+async function replaceSourceCode(oldCode, newCode) {
+  if (!oldCode || !newCode || oldCode === newCode) return;
+  for (const chain of S.chains) {
+    let changed = false;
+    for (const node of chain.nodes || []) {
+      if (!Array.isArray(node.sourceCodes)) continue;
+      const next = node.sourceCodes.map((c) => (c === oldCode ? newCode : c));
+      if (next.join(',') !== node.sourceCodes.join(',')) {
+        node.sourceCodes = [...new Set(next)];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await db.put('chains', chain);
+      emit('chains', chain);
+    }
+  }
 }
 
 export async function saveSettings(patch = {}) {
@@ -196,6 +379,11 @@ export async function createChat({ title = 'Новый чат', folderId = null,
   return chat;
 }
 export async function removeChat(id) {
+  // У основного чата может быть теневой чат-сценарист — удаляем его вместе с
+  // хозяином, но никогда не показываем в обычном списке чатов.
+  for (const comp of S.chats.filter((c) => c.kind === 'scriptwriter' && c.hostChatId === id)) {
+    await removeChat(comp.id);
+  }
   // Ветки не удаляем вместе с родителем: они становятся отдельными чатами.
   for (const child of S.chats.filter((c) => c.parentId === id)) {
     await saveChat({ ...child, parentId: null });
@@ -432,12 +620,15 @@ export async function clearChatMessages(chatId) {
 
 // ---------- Блоки ----------
 export async function saveBlock(block) {
+  const prev = S.blocks.find((b) => b.id === block.id);
   const rec = { ...block, id: block.id || uid('b_'), updatedAt: Date.now() };
+  if (!rec.code) rec.code = nextCode('1', S.blocks.map((b) => b.code));
   await db.put('blocks', rec);
   const i = S.blocks.findIndex((b) => b.id === rec.id);
   if (i >= 0) S.blocks[i] = rec;
   else S.blocks.push(rec);
   S.blocks.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  if (prev && prev.code && prev.code !== rec.code) await replaceSourceCode(prev.code, rec.code);
   emit('blocks');
   return rec;
 }
@@ -452,12 +643,15 @@ export async function removeBlock(id) {
 
 // ---------- Блокноты ----------
 export async function saveNotebook(nb) {
+  const prev = S.notebooks.find((n) => n.id === nb.id);
   const rec = { ...nb, id: nb.id || uid('n_') };
+  if (!rec.code) rec.code = nextCode('2', S.notebooks.map((n) => n.code));
   await db.put('notebooks', rec);
   const i = S.notebooks.findIndex((n) => n.id === rec.id);
   if (i >= 0) S.notebooks[i] = rec;
   else S.notebooks.push(rec);
   S.notebooks.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  if (prev && prev.code && prev.code !== rec.code) await replaceSourceCode(prev.code, rec.code);
   emit('notebooks');
   return rec;
 }
