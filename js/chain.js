@@ -92,10 +92,22 @@ function buildMessages(node, ctx) {
     });
   }
 
+  // История чата — тоже справочные данные, а не реплики этого шага. Иначе
+  // модель принимает прошлые финальные ответы за свои и копирует их формат
+  // вместо выполнения системного промта шага. Роли игрока и ИИ сохраняем
+  // только текстом, чтобы шаг мог следить за хронологией.
   const useHistory = node.historyEnabled !== false;
   const n = useHistory ? Math.max(0, num(node.history, 6)) : 0;
   const hist = n > 0 ? history.slice(-n) : [];
-  for (const m of hist) messages.push({ role: m.role, content: m.content });
+  if (hist.length) {
+    messages.push({
+      role: 'user',
+      content: [
+        '### История чата (для сведения, не образец ответа)',
+        ...hist.map((m) => `${m.role === 'user' ? 'Игрок' : 'ИИ'}: ${m.content || ''}`),
+      ].join('\n'),
+    });
+  }
   messages.push({ role: 'user', content: userText });
 
   if (ctx.regen) {
