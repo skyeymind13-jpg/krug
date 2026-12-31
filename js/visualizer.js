@@ -284,6 +284,21 @@ function abortError() {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
 }
 
+function waitWithAbort(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortError());
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError());
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 // Возвращает { images, trace }. Ошибка визуализатора не должна отменять
 // текстовый ответ цепочки, поэтому большинство ошибок пишется в trace,
 // а текст всё равно уходит игроку. Остановка пользователем пробрасывается.
@@ -368,22 +383,30 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
     ms: Math.round(performance.now() - t0),
   });
 
+  // После отказа художника ждём 60 секунд и пробуем снова. Прекращаем
+  // рисовать, когда все кадры получены или когда подряд случились два
+  // отказа (ошибка сервиса или таймаут одной попытки). Успешный кадр
+  // сбрасывает счётчик подряд идущих отказов.
+  const RETRY_WAIT_MS = 60000;
+  const ATTEMPT_TIMEOUT_MS = 60000;
+  const MAX_FAILS_IN_ROW = 2;
+  let failsInRow = 0;
+
   for (let i = 0; i < scenes.length; i++) {
     if (signal?.aborted) throw abortError();
     const scene = scenes[i];
     const n = i + 1;
-    const ctrl = new AbortController();
-    let timedOut = false;
-    const onExternalAbort = () => ctrl.abort();
-    if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
-    const timer = setTimeout(() => {
-      timedOut = true;
-      ctrl.abort();
-    }, 60000);
     const started = performance.now();
-    try {
-      onEvent?.({ type: 'status', text: `Визуализатор: кадр ${n} из ${scenes.length} — составляю промт…` });
-      let prompt = '';
+
+    // Промт для художника составляем один раз на кадр. Если текстовая модель
+    // не ответила за 60 секунд или вернула ошибку — берём описание сцены.
+    onEvent?.({ type: 'status', text: `Визуализатор: кадр ${n} из ${scenes.length} — составляю промт…` });
+    let prompt = '';
+    {
+      const ctrl = new AbortController();
+      const onExternalAbort = () => ctrl.abort();
+      if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
+      const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS);
       try {
         prompt = cleanPrompt(
           await callText(
@@ -409,82 +432,126 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
           )
         );
       } catch (e) {
-        if (timedOut || signal?.aborted) throw e;
-        prompt = [scene.summary, scene.setting, scene.mood].filter(Boolean).join('. ');
+        if (signal?.aborted) throw abortError();
+        // Ошибка или таймаут текстовой модели — ниже подставим запасной промт.
+      } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onExternalAbort);
       }
-      if (!prompt) prompt = String(answer).slice(0, 800);
-      vizTrace.push({
-        id: uid('viz_'),
-        code: 'виз',
-        name: `Визуализатор: промт кадра ${n}`,
-        type: 'visualizer',
-        status: 'ok',
-        content: prompt,
-        ms: Math.round(performance.now() - started),
-      });
+    }
+    if (!prompt) prompt = [scene.summary, scene.setting, scene.mood].filter(Boolean).join('. ');
+    if (!prompt) prompt = String(answer).slice(0, 800);
+    vizTrace.push({
+      id: uid('viz_'),
+      code: 'виз',
+      name: `Визуализатор: промт кадра ${n}`,
+      type: 'visualizer',
+      status: 'ok',
+      content: prompt,
+      ms: Math.round(performance.now() - started),
+    });
 
-      const wide = scene.type === 'wide';
-      const width = wide ? 1536 : 1024;
-      const height = wide ? 1024 : 1536;
-      onEvent?.({ type: 'status', text: `Визуализатор: рисую кадр ${n} из ${scenes.length}…` });
-      const { blob } = await generateSceneImage(
-        cfg,
-        prompt,
-        width,
-        height,
-        1 + Math.floor(Math.random() * 2147483646),
-        ctrl.signal,
-        onEvent
-      );
-      if (timedOut) throw Object.assign(new Error('timeout'), { name: 'VizTimeout' });
-      const imageId = uid('img_');
-      await dbPut('images', {
-        id: imageId,
-        blob,
-        mime: blob.type || 'image/png',
-        createdAt: Date.now(),
-        prompt,
-        source: 'visualizer',
-        sceneType: wide ? 'wide' : 'portrait',
+    const wide = scene.type === 'wide';
+    const width = wide ? 1536 : 1024;
+    const height = wide ? 1024 : 1536;
+    let gotFrame = false;
+    let stopAll = false;
+    let attempt = 0;
+
+    while (!gotFrame) {
+      if (signal?.aborted) throw abortError();
+      attempt++;
+      onEvent?.({
+        type: 'status',
+        text: `Визуализатор: рисую кадр ${n} из ${scenes.length}${attempt > 1 ? ` (попытка ${attempt})` : ''}…`,
       });
-      images.push(imageId);
-      vizTrace.push({
-        id: uid('viz_'),
-        code: 'виз',
-        name: `Визуализатор: кадр ${n} (${wide ? 'общий план' : 'вертикальный'})`,
-        type: 'visualizer',
-        status: 'ok',
-        content: prompt,
-        imageId,
-        ms: Math.round(performance.now() - started),
-      });
-    } catch (e) {
-      if (timedOut) {
+      const ctrl = new AbortController();
+      let timedOut = false;
+      const onExternalAbort = () => ctrl.abort();
+      if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
+      const timer = setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+      }, ATTEMPT_TIMEOUT_MS);
+      const attemptStarted = performance.now();
+      let failed = false;
+      try {
+        const { blob } = await generateSceneImage(
+          cfg,
+          prompt,
+          width,
+          height,
+          1 + Math.floor(Math.random() * 2147483646),
+          ctrl.signal,
+          onEvent
+        );
+        if (timedOut) throw Object.assign(new Error('timeout'), { name: 'VizTimeout' });
+        const imageId = uid('img_');
+        await dbPut('images', {
+          id: imageId,
+          blob,
+          mime: blob.type || 'image/png',
+          createdAt: Date.now(),
+          prompt,
+          source: 'visualizer',
+          sceneType: wide ? 'wide' : 'portrait',
+        });
+        images.push(imageId);
         vizTrace.push({
           id: uid('viz_'),
           code: 'виз',
-          name: `Визуализатор: кадр ${n}`,
+          name: `Визуализатор: кадр ${n} (${wide ? 'общий план' : 'вертикальный'})`,
+          type: 'visualizer',
+          status: 'ok',
+          content: prompt,
+          imageId,
+          ms: Math.round(performance.now() - started),
+        });
+        failsInRow = 0;
+        gotFrame = true;
+      } catch (e) {
+        if (signal?.aborted) throw abortError();
+        if (e?.name === 'AbortError' && !timedOut) throw abortError();
+        failed = true;
+        failsInRow++;
+        const reason = timedOut
+          ? 'Картинка не получена за 60 секунд.'
+          : e?.message || 'Не удалось получить картинку.';
+        vizTrace.push({
+          id: uid('viz_'),
+          code: 'виз',
+          name: `Визуализатор: кадр ${n} — отказ, попытка ${attempt}`,
           type: 'visualizer',
           status: 'error',
-          ms: Math.round(performance.now() - started),
-          error: 'Картинка не получена за 60 секунд. Отправляю ответ с уже готовыми кадрами.',
+          ms: Math.round(performance.now() - attemptStarted),
+          error: reason,
         });
-        break;
+        if (failsInRow >= MAX_FAILS_IN_ROW) {
+          vizTrace.push({
+            id: uid('viz_'),
+            code: 'виз',
+            name: `Визуализатор: кадр ${n}`,
+            type: 'visualizer',
+            status: 'error',
+            ms: Math.round(performance.now() - started),
+            error: 'Два отказа подряд — прекращаю рисовать. Отправляю ответ с уже готовыми кадрами или только текст.',
+          });
+          stopAll = true;
+        }
+      } finally {
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onExternalAbort);
       }
-      if (signal?.aborted || e?.name === 'AbortError') throw abortError();
-      vizTrace.push({
-        id: uid('viz_'),
-        code: 'виз',
-        name: `Визуализатор: кадр ${n}`,
-        type: 'visualizer',
-        status: 'error',
-        ms: Math.round(performance.now() - started),
-        error: e.message || 'Не удалось получить картинку.',
-      });
-    } finally {
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onExternalAbort);
+      if (stopAll) break;
+      if (failed) {
+        onEvent?.({
+          type: 'status',
+          text: `Визуализатор: кадр ${n} из ${scenes.length} не получен — повторю через 60 секунд…`,
+        });
+        await waitWithAbort(RETRY_WAIT_MS, signal);
+      }
     }
+    if (stopAll) break;
   }
 
   return { images, trace: vizTrace };
