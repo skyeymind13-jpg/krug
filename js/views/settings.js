@@ -4,7 +4,7 @@ import { exportAll, storageInfo } from '../db.js';
 import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
 import { esc, download, bytesHuman, fmtWhen, clone } from '../util.js';
 import { renderSidebar } from './sidebar.js';
-import { goToChat } from '../router.js';
+import { goToChat, navigate } from '../router.js';
 
 function keyCard(k) {
   const p = PRESETS[k.provider] || PRESETS.custom;
@@ -65,6 +65,14 @@ export async function renderSettings(root) {
     </section>
 
     <section class="card">
+      <div class="card-head"><h2>Картинки</h2></div>
+      <p class="muted small">Отдельное окно для проверки промтов и негативных промтов у разных художников. Не связано с чатами и цепочками.</p>
+      <div class="row gap wrap">
+        <button class="btn" id="imgtest-btn">${icon('image', 16)} Тест картинок</button>
+      </div>
+    </section>
+
+    <section class="card">
       <div class="card-head"><h2>Резервная копия</h2></div>
       <p class="muted small">Вся переписка, блоки, блокноты и настройки живут только в этом браузере. Чтобы не потерять — сохраняйте копию в файл и держите его в облаке или на компьютере.</p>
       <div class="row gap wrap">
@@ -77,7 +85,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.4.2</b></div>
+      <div class="about-row"><span>Версия</span><b>1.5.0</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>
@@ -88,6 +96,7 @@ export async function renderSettings(root) {
 
   root.querySelector('#add-key').onclick = () => keyForm();
   root.querySelector('#to-chat').onclick = goToChat;
+  root.querySelector('#imgtest-btn').onclick = () => navigate('/imgtest');
   root.querySelectorAll('[data-star]').forEach(
     (b) =>
       (b.onclick = async () => {

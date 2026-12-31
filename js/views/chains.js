@@ -992,7 +992,15 @@ function renderVisualizerBox(root) {
           ? `Ключ: ${keyLabel(key)}`
           : IMAGE_PRESETS[r.provider]?.label || r.provider;
       const placeholder =
-        r.provider === 'openai' ? 'gpt-image-1' : r.provider === 'pollinations' ? 'например flux' : 'модель (необязательно)';
+        r.provider === 'openai'
+          ? 'gpt-image-1'
+          : r.provider === 'pollinations'
+            ? 'например flux'
+            : r.provider === 'perchance1'
+              ? 'не используется'
+              : r.provider === 'perchance2'
+                ? 'sir-image-fast / sir-image-full'
+                : 'модель (необязательно)';
       return `<div class="viz-res-row">
         <label class="check viz-check"><input type="checkbox" data-viz-res data-viz-kind="image" data-viz-id="${esc(r.id)}" ${r.enabled ? 'checked' : ''}> ${esc(label)}</label>
         <input class="input mono viz-model" data-viz-model data-viz-kind="image" data-viz-id="${esc(r.id)}" value="${esc(r.model || '')}" placeholder="${placeholder}" aria-label="Модель для ${esc(label)}">
@@ -1007,7 +1015,7 @@ function renderVisualizerBox(root) {
       <h2>${icon('image', 18)} Визуализатор</h2>
       <label class="check viz-enabled"><input type="checkbox" id="viz-enabled" ${cfg.enabled ? 'checked' : ''}> Включён для цепочки</label>
     </div>
-    <p class="muted small">После ответа последнего ИИ-шага визуализатор сам определит 1–4 сцены, составит промты и нарисует картинки. Картинки никогда не отправляются ИИ и не проверяются им. Если художник вернул ошибку или не уложился в 60 секунд, визуализатор ждёт 60 секунд и повторяет попытку. Он рисует, пока не получит все кадры или пока подряд не случится два отказа — тогда приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные.</p>
+    <p class="muted small">После ответа последнего ИИ-шага визуализатор сам определит 1–4 сцены, составит промты и нарисует картинки. Картинки никогда не отправляются ИИ и не проверяются им. Художники перебираются сверху вниз; по умолчанию сначала Perchance 1, потом Perchance 2, потом Pollinations и AI Horde. Отказ отдельного художника внутри прохода не останавливает перебор: Pollinations всё равно попробуется. Если не ответил весь список, визуализатор ждёт 60 секунд и повторяет проход; после двух таких неудач подряд приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные.</p>
 
     <div class="field">
       <label>Шаблон визуализатора</label>
@@ -1036,6 +1044,16 @@ function renderVisualizerBox(root) {
         <label>Промт составления промта для художника</label>
         <textarea class="input" data-viz-field="imagePrompt" rows="10">${esc(cfg.imagePrompt)}</textarea>
       </div>
+      <div class="field">
+        <label>Негативный промт для Perchance 1 и 2</label>
+        <textarea class="input" data-viz-field="perchanceNegativePrompt" rows="3" placeholder="blurry, low quality, text, watermark">${esc(cfg.perchanceNegativePrompt)}</textarea>
+        <div class="field-hint">По умолчанию здесь нет NSFW и nudity — только blurry, low quality, text, watermark. Можно изменить или оставить пустым.</div>
+      </div>
+      <div class="field">
+        <label>Стиль для Perchance 2 (api-gen, необязательно)</label>
+        <input class="input" data-viz-field="perchance2Style" value="${esc(cfg.perchance2Style || '')}" placeholder="например Photorealistic или Painted Anime">
+        <div class="field-hint">Название стиля из api-gen. У Perchance 1 выбора стиля нет; пустое поле — стиль по умолчанию.</div>
+      </div>
     </details>
 
     <div class="viz-block">
@@ -1046,15 +1064,16 @@ function renderVisualizerBox(root) {
 
     <div class="viz-block">
       <div class="viz-block-title">Художники (генераторы картинок)</div>
-      <div class="field-hint">Тоже перебираются сверху вниз. Можно отметить бесплатные сервисы и ключи. Модель можно указать свою. Если не отмечен ни один художник, картинки не рисуются.</div>
+      <div class="field-hint">Тоже перебираются сверху вниз. Perchance 1 и 2 работают через браузер: первый — через iframe, второй — через MQTT-мост (его страница открывается в скрытом iframe и должна оставаться открытой). Отказы отдельных художников не считаются двумя отказами подряд — попытка засчитывается, только когда не ответил весь список. Если не отмечен ни один художник, картинки не рисуются.</div>
       <div class="viz-res-list">${imageRows}</div>
     </div>
 
     <div class="viz-block">
-      <div class="viz-block-title">Perchance (полуручной режим)</div>
-      <div class="field-hint">У Perchance нет официального API, а обходить его защиту от ботов нельзя. Поэтому автоматически получать кадры из него «Круг» не может. Промт кадра можно скопировать из «черновиков» сообщения и открыть твой генератор в новой вкладке.</div>
+      <div class="viz-block-title">Perchance и тест картинок</div>
+      <div class="field-hint">Perchance 1 (perchance-ai-api) и Perchance 2 (api-gen) — сторонние браузерные обёртки над плагином Perchance. Если проверка страницы не пройдена, они не ответят, и визуализатор перейдёт к следующему художнику. Для ручной проверки открой окно «Тест картинок»: там свой промт, негатив и формат.</div>
       <div class="row gap wrap" style="margin-top:8px">
-        <button class="btn btn-sm" id="viz-perchance">${icon('link', 14)} Открыть Perchance</button>
+        <button class="btn btn-sm" id="viz-imgtest">${icon('image', 14)} Тест картинок</button>
+        <button class="btn btn-sm" id="viz-perchance">${icon('link', 14)} Открыть Perchance (ручной режим)</button>
       </div>
     </div>
   </section>`;
@@ -1078,6 +1097,7 @@ function renderVisualizerBox(root) {
     renderVisualizerBox(root);
   };
   box.querySelector('#viz-perchance').onclick = () => window.open(PERCHANCE_URL, '_blank', 'noopener');
+  box.querySelector('#viz-imgtest').onclick = () => navigate('/imgtest');
   box.querySelector('#viz-tpl-select').onchange = (e) => {
     const value = e.target.value;
     e.target.value = '';

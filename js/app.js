@@ -6,6 +6,7 @@ import { renderSettings } from './views/settings.js';
 import { renderBlocks, renderNotebooks, renderNotebook } from './views/library.js';
 import { renderChainEditor } from './views/chains.js';
 import { renderScriptwriter } from './views/scriptwriter.js';
+import { renderImageTest } from './views/imgtest.js';
 import { icon, toast } from './ui.js';
 import { esc } from './util.js';
 
@@ -54,6 +55,7 @@ async function route(r) {
     if (head === 'notebooks') return renderNotebooks(view);
     if (head === 'chain' && arg) return await renderChainEditor(view, arg);
     if (head === 'scriptwriter' && arg) return await renderScriptwriter(view, arg);
+    if (head === 'imgtest') return await renderImageTest(view);
     welcome();
   } catch (e) {
     console.error(e);
@@ -62,6 +64,7 @@ async function route(r) {
   const chatId = r.parts[0] === 'chat' ? r.parts[1] : null;
   if (chatId) document.title = (S.chats.find((c) => c.id === chatId)?.title || 'Круг') + ' — Круг';
   else if (r.parts[0] === 'scriptwriter') document.title = 'Сценарист — Круг';
+  else if (r.parts[0] === 'imgtest') document.title = 'Тест картинок — Круг';
   else document.title = 'Круг';
 }
 

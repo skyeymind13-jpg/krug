@@ -5,6 +5,7 @@ import { S, chatKey, notesOf } from './state.js';
 import { chatOnce, generateImage } from './providers.js';
 import { safeJSON, uid, truncate, clone } from './util.js';
 import { put as dbPut } from './db.js';
+import { DEFAULT_NEGATIVE } from './perchance.js';
 
 // У Perchance нет официального API для автоматической генерации. Ссылка
 // используется только для безопасного полуручного режима: скопировать промт
@@ -34,6 +35,8 @@ export const IMAGE_PROMPT = `Ты — художник-иллюстратор и
 
 export function defaultImageResources() {
   return [
+    { id: 'perchance1', provider: 'perchance1', keyId: null, model: '', enabled: true },
+    { id: 'perchance2', provider: 'perchance2', keyId: null, model: '', enabled: true },
     { id: 'pollinations', provider: 'pollinations', keyId: null, model: '', enabled: true },
     { id: 'aihorde', provider: 'aihorde', keyId: null, model: '', enabled: true },
   ];
@@ -44,6 +47,8 @@ export function defaultVisualizer() {
     enabled: false,
     planPrompt: PLAN_PROMPT,
     imagePrompt: IMAGE_PROMPT,
+    perchanceNegativePrompt: DEFAULT_NEGATIVE,
+    perchance2Style: '',
     textResources: [],
     imageResources: defaultImageResources(),
   };
@@ -56,6 +61,8 @@ export function normalizeVisualizer(raw) {
   if (!Array.isArray(cfg.imageResources)) cfg.imageResources = defaultImageResources();
   if (typeof cfg.planPrompt !== 'string' || !cfg.planPrompt.trim()) cfg.planPrompt = PLAN_PROMPT;
   if (typeof cfg.imagePrompt !== 'string' || !cfg.imagePrompt.trim()) cfg.imagePrompt = IMAGE_PROMPT;
+  if (typeof cfg.perchanceNegativePrompt !== 'string') cfg.perchanceNegativePrompt = DEFAULT_NEGATIVE;
+  if (typeof cfg.perchance2Style !== 'string') cfg.perchance2Style = '';
   cfg.enabled = cfg.enabled === true;
   return cfg;
 }
@@ -68,6 +75,8 @@ const BUILTIN_TEMPLATES = [
     builtin: true,
     planPrompt: PLAN_PROMPT,
     imagePrompt: IMAGE_PROMPT,
+    perchanceNegativePrompt: DEFAULT_NEGATIVE,
+    perchance2Style: '',
     textResources: [],
     imageResources: defaultImageResources(),
   },
@@ -111,7 +120,7 @@ export function ensureVisualizerResources(cfg) {
   const seenImage = new Set();
   for (const r of out.imageResources || []) {
     if (!r) continue;
-    if (r.id === 'pollinations' || r.id === 'aihorde') {
+    if (r.id === 'perchance1' || r.id === 'perchance2' || r.id === 'pollinations' || r.id === 'aihorde') {
       if (seenImage.has(r.id)) continue;
       seenImage.add(r.id);
       imageRows.push({
@@ -136,6 +145,24 @@ export function ensureVisualizerResources(cfg) {
       });
     }
   }
+  // Новые Perchance-художники добавляются первыми, перед остальными. Уже
+  // существующий порядок строк (в том числе ручной, стрелками) сохраняем.
+  const missingP = [];
+  if (!seenImage.has('perchance1')) {
+    seenImage.add('perchance1');
+    missingP.push({ id: 'perchance1', provider: 'perchance1', keyId: null, model: '', enabled: true });
+  }
+  if (!seenImage.has('perchance2')) {
+    seenImage.add('perchance2');
+    missingP.push({ id: 'perchance2', provider: 'perchance2', keyId: null, model: '', enabled: true });
+  }
+  if (missingP.length) {
+    let lastP = -1;
+    imageRows.forEach((r, i) => {
+      if (r.id === 'perchance1' || r.id === 'perchance2') lastP = i;
+    });
+    imageRows.splice(lastP + 1, 0, ...missingP);
+  }
   if (!seenImage.has('pollinations')) {
     seenImage.add('pollinations');
     imageRows.push({ id: 'pollinations', provider: 'pollinations', keyId: null, model: '', enabled: true });
@@ -158,6 +185,9 @@ export function applyVisualizerTemplate(cfg, tpl) {
   const next = ensureVisualizerResources(cfg);
   next.planPrompt = tpl.planPrompt || PLAN_PROMPT;
   next.imagePrompt = tpl.imagePrompt || IMAGE_PROMPT;
+  next.perchanceNegativePrompt =
+    typeof tpl.perchanceNegativePrompt === 'string' ? tpl.perchanceNegativePrompt : DEFAULT_NEGATIVE;
+  next.perchance2Style = typeof tpl.perchance2Style === 'string' ? tpl.perchance2Style : '';
   next.textResources = clone(tpl.textResources || []);
   next.imageResources = clone(tpl.imageResources || defaultImageResources());
   next.enabled = cfg.enabled === true;
@@ -247,6 +277,25 @@ async function callText(cfg, chat, messages, signal, onEvent) {
   throw lastErr || new Error('Визуализатор не смог получить текст.');
 }
 
+const ARTIST_TIMEOUTS = {
+  perchance1: 30000,
+  perchance2: 60000,
+  pollinations: 60000,
+  aihorde: 60000,
+  openai: 60000,
+};
+
+function artistLabel(res) {
+  if (res.provider === 'perchance1') return 'Perchance 1';
+  if (res.provider === 'perchance2') return 'Perchance 2';
+  if (res.provider === 'pollinations') return 'Pollinations';
+  if (res.provider === 'aihorde') return 'AI Horde';
+  return S.keys.find((k) => k.id === res.keyId)?.name || 'сервис по ключу';
+}
+
+// Один проход по списку художников — это одна попытка. Отказы отдельных
+// сервисов внутри прохода не считаются «двумя отказами подряд»: Perchance 1
+// и Perchance 2 могут не ответить, и всё равно пробуем Pollinations.
 async function generateSceneImage(cfg, prompt, width, height, seed, signal, onEvent) {
   const list = imageResources(cfg);
   if (!list.length) throw new Error('Не отмечен ни один художник для визуализатора.');
@@ -258,6 +307,16 @@ async function generateSceneImage(cfg, prompt, width, height, seed, signal, onEv
       key = S.keys.find((k) => k.id === res.keyId);
       if (!key) continue;
     }
+    if (signal?.aborted) throw abortError();
+    const timeoutMs = ARTIST_TIMEOUTS[res.provider] || 60000;
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const onOuterAbort = () => ctrl.abort();
+    if (signal) signal.addEventListener('abort', onOuterAbort, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
     try {
       const blob = await generateImage({
         provider: res.provider,
@@ -267,14 +326,27 @@ async function generateSceneImage(cfg, prompt, width, height, seed, signal, onEv
         height,
         seed,
         model: res.model || '',
-        signal,
+        signal: ctrl.signal,
+        negativePrompt: cfg.perchanceNegativePrompt ?? DEFAULT_NEGATIVE,
+        style: cfg.perchance2Style || '',
       });
       if (blob && blob.size) return { blob, resource: res };
       throw new Error('Сервис вернул пустую картинку.');
     } catch (e) {
-      if (e?.name === 'AbortError' || signal?.aborted) throw e;
-      lastErr = e;
-      onEvent?.({ type: 'status', text: `Визуализатор: художник не ответил, пробую следующий (${i + 2}/${list.length})…` });
+      if (signal?.aborted) throw abortError();
+      const msg = timedOut
+        ? `не ответил за ${Math.round(timeoutMs / 1000)} с`
+        : e?.message || 'ошибка';
+      lastErr = new Error(`${artistLabel(res)}: ${msg}`);
+      if (i + 1 < list.length) {
+        onEvent?.({
+          type: 'status',
+          text: `Визуализатор: ${artistLabel(res)} не ответил, пробую следующий (${i + 2}/${list.length})…`,
+        });
+      }
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onOuterAbort);
     }
   }
   throw lastErr || new Error('Ни один сервис картинок не ответил.');
@@ -386,9 +458,11 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
   // После отказа художника ждём 60 секунд и пробуем снова. Прекращаем
   // рисовать, когда все кадры получены или когда подряд случились два
   // отказа (ошибка сервиса или таймаут одной попытки). Успешный кадр
-  // сбрасывает счётчик подряд идущих отказов.
+  // сбрасывает счётчик подряд идущих отказов. Попытка — это полный проход
+  // по списку художников: отказ Perchance 1 и Perchance 2 внутри одного
+  // прохода не останавливает его до Pollinations.
   const RETRY_WAIT_MS = 60000;
-  const ATTEMPT_TIMEOUT_MS = 60000;
+  const PROMPT_TIMEOUT_MS = 60000;
   const MAX_FAILS_IN_ROW = 2;
   let failsInRow = 0;
 
@@ -406,7 +480,7 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
       const ctrl = new AbortController();
       const onExternalAbort = () => ctrl.abort();
       if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
-      const timer = setTimeout(() => ctrl.abort(), ATTEMPT_TIMEOUT_MS);
+      const timer = setTimeout(() => ctrl.abort(), PROMPT_TIMEOUT_MS);
       try {
         prompt = cleanPrompt(
           await callText(
@@ -465,14 +539,6 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
         type: 'status',
         text: `Визуализатор: рисую кадр ${n} из ${scenes.length}${attempt > 1 ? ` (попытка ${attempt})` : ''}…`,
       });
-      const ctrl = new AbortController();
-      let timedOut = false;
-      const onExternalAbort = () => ctrl.abort();
-      if (signal) signal.addEventListener('abort', onExternalAbort, { once: true });
-      const timer = setTimeout(() => {
-        timedOut = true;
-        ctrl.abort();
-      }, ATTEMPT_TIMEOUT_MS);
       const attemptStarted = performance.now();
       let failed = false;
       try {
@@ -482,10 +548,9 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
           width,
           height,
           1 + Math.floor(Math.random() * 2147483646),
-          ctrl.signal,
+          signal,
           onEvent
         );
-        if (timedOut) throw Object.assign(new Error('timeout'), { name: 'VizTimeout' });
         const imageId = uid('img_');
         await dbPut('images', {
           id: imageId,
@@ -510,13 +575,10 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
         failsInRow = 0;
         gotFrame = true;
       } catch (e) {
-        if (signal?.aborted) throw abortError();
-        if (e?.name === 'AbortError' && !timedOut) throw abortError();
+        if (signal?.aborted || e?.name === 'AbortError') throw abortError();
         failed = true;
         failsInRow++;
-        const reason = timedOut
-          ? 'Картинка не получена за 60 секунд.'
-          : e?.message || 'Не удалось получить картинку.';
+        const reason = e?.message || 'Не удалось получить картинку.';
         vizTrace.push({
           id: uid('viz_'),
           code: 'виз',
@@ -538,9 +600,6 @@ export async function runVisualizer({ chain, chat, answer, trace = [], history =
           });
           stopAll = true;
         }
-      } finally {
-        clearTimeout(timer);
-        if (signal) signal.removeEventListener('abort', onExternalAbort);
       }
       if (stopAll) break;
       if (failed) {

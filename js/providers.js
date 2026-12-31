@@ -1,4 +1,5 @@
 // Общение с сервисами ИИ. Ключи никуда не уходят, кроме самого сервиса.
+import { generatePerchance1, generatePerchance2, DEFAULT_NEGATIVE } from './perchance.js';
 
 export const PRESETS = {
   deepseek: {
@@ -53,6 +54,8 @@ export const PRESETS = {
 };
 
 export const IMAGE_PRESETS = {
+  perchance1: { label: 'Perchance 1 (perchance-ai-api, браузер)', kind: 'perchance1' },
+  perchance2: { label: 'Perchance 2 (api-gen, браузер)', kind: 'perchance2' },
   pollinations: { label: 'Pollinations (бесплатно, без ключа)', kind: 'pollinations' },
   aihorde: { label: 'AI Horde (бесплатно, без ключа, очередь)', kind: 'aihorde' },
   openai: { label: 'OpenAI / совместимый (ключ)', kind: 'openai' },
@@ -421,9 +424,31 @@ async function imageFromAIHorde({ prompt, width, height, model, signal }) {
   throw new ApiError('AI Horde слишком долго не отвечает.');
 }
 
-export async function generateImage({ provider, key, prompt, size = 1024, width, height, seed, model, signal }) {
+export async function generateImage({ provider, key, prompt, size = 1024, width, height, seed, model, signal, negativePrompt, style }) {
   const w = Math.max(64, Number(width) || Number(size) || 1024);
   const h = Math.max(64, Number(height) || Number(size) || 1024);
+  if (provider === 'perchance1') {
+    return generatePerchance1({
+      prompt,
+      negativePrompt: negativePrompt ?? DEFAULT_NEGATIVE,
+      width: w,
+      height: h,
+      seed,
+      signal,
+    });
+  }
+  if (provider === 'perchance2') {
+    return generatePerchance2({
+      prompt,
+      negativePrompt: negativePrompt ?? DEFAULT_NEGATIVE,
+      width: w,
+      height: h,
+      seed,
+      model,
+      style,
+      signal,
+    });
+  }
   if (provider === 'pollinations') {
     const s = seed || Math.floor(Math.random() * 1e9);
     const p = new URLSearchParams({ width: String(w), height: String(h), nologo: 'true', seed: String(s) });
