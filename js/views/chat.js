@@ -21,11 +21,11 @@ import {
   ensureNotebook,
   on,
 } from '../state.js';
-import { streamChat, keyLabel, listModelCatalog, reasoningSupport, effortLabel } from '../providers.js';
+import { streamChat, generateImage, keyLabel, listModelCatalog, reasoningSupport, effortLabel } from '../providers.js';
 import { runChain } from '../chain.js';
 import { chainTemplates, templateLabel } from '../templates.js';
 import { newRegenAttempt, regenInstruction } from '../prompts.js';
-import { runVisualizer, PERCHANCE_URL } from '../visualizer.js';
+import { runVisualizer, normalizeVisualizer, PERCHANCE_URL } from '../visualizer.js';
 import { renderMD, enhanceMD } from '../md.js';
 import {
   esc,
@@ -35,9 +35,17 @@ import {
   scrollToBottom,
   uid,
   imageURL,
+  dropImageURL,
   truncate,
   download,
 } from '../util.js';
+import {
+  DEFAULT_NEGATIVE,
+  PERCHANCE2_STYLES,
+  PERCHANCE2_MODELS,
+  PERCHANCE2_UPSCALE_MODELS,
+  PERCHANCE2_UPSCALE_MODEL_LABELS,
+} from '../perchance.js';
 import { icon, toast, openModal, confirmDlg, promptDlg, contextMenu, menuButton } from '../ui.js';
 import { navigate } from '../router.js';
 import { renameChat, deleteChat, moveChat } from './sidebar.js';
@@ -286,9 +294,18 @@ async function loadImages() {
       n.innerHTML = '<span class="img-load">картинка не найдена</span>';
       continue;
     }
+    const regenBtn = `<button class="btn btn-sm frame-regen" data-act="regen-frame" data-frame-id="${esc(img.id)}" title="Регенерировать только этот кадр">${icon('refresh', 14)} Регенерировать</button>`;
+    if (img.placeholder) {
+      n.classList.add('is-stub');
+      n.innerHTML = `<div class="frame-stub"><div class="frame-stub-text">${icon('image', 18)} Кадр не сгенерирован. Нажми «Регенерировать», вставь промт и запусти.</div>${regenBtn}</div>`;
+      continue;
+    }
     const url = imageURL(img.id, img.blob);
-    n.innerHTML = `<img src="${url}" alt="" loading="lazy">`;
-    n.onclick = () => window.open(url, '_blank');
+    n.innerHTML = `<img src="${url}" alt="" loading="lazy">${regenBtn}`;
+    n.onclick = (e) => {
+      if (e.target.closest('[data-act]')) return;
+      window.open(url, '_blank');
+    };
   }
 }
 
@@ -309,6 +326,11 @@ async function messageAction(e, chatId) {
 
   if (!btn) return;
   const act = btn.dataset.act;
+  if (act === 'regen-frame') {
+    const frameId = btn.dataset.frameId || btn.closest('[data-img]')?.dataset.img;
+    if (frameId) await openFrameRegen(frameId, chatId);
+    return;
+  }
   if (act === 'copy') {
     await navigator.clipboard?.writeText(msg.content || '');
     toast('Скопировано');
@@ -329,6 +351,277 @@ async function messageAction(e, chatId) {
     if (!(await confirmDlg('Удалить это сообщение?', { danger: true }))) return;
     await removeMessage(id, chatId);
   }
+}
+
+const FRAME_TIMEOUTS = {
+  perchance1: 130000,
+  perchance2: 240000,
+  pollinations: 60000,
+  aihorde: 60000,
+  openai: 60000,
+};
+
+function frameFormatOf(width, height) {
+  if (Number(width) > Number(height)) return 'landscape';
+  if (Number(width) < Number(height)) return 'portrait';
+  return 'square';
+}
+
+function frameFormatSize(format) {
+  if (format === 'landscape') return { width: 1536, height: 1024 };
+  if (format === 'square') return { width: 1024, height: 1024 };
+  return { width: 1024, height: 1536 };
+}
+
+function frameFormatHint(format) {
+  if (format === 'landscape') return 'landscape · 1536×1024';
+  if (format === 'square') return 'square · 1024×1024';
+  return 'portrait · 1024×1536';
+}
+
+function frameArtistLabel(res) {
+  if (res.provider === 'openai') {
+    const key = S.keys.find((k) => k.id === res.keyId);
+    return key ? `Ключ: ${keyLabel(key)}` : 'Ключ';
+  }
+  if (res.provider === 'perchance2') return 'Perchance 2';
+  if (res.provider === 'perchance1') return 'Perchance 1';
+  if (res.provider === 'pollinations') return 'Pollinations';
+  if (res.provider === 'aihorde') return 'AI Horde';
+  return res.provider || 'Художник';
+}
+
+// Регенерация ОДНОГО кадра: окно показывает только запрос к художнику
+// (промт, негатив, стиль, размер, художник, модель, зерно, guidance, апскейл).
+// Правки уходят сразу художнику, без составителя промтов; заменяется только
+// этот кадр в той же записи images, остальные кадры и сообщения не трогаются.
+async function openFrameRegen(frameId, chatId) {
+  const rec = await dbGet('images', frameId);
+  if (!rec) return toast('Кадр не найден', 'err');
+  const meta = rec.meta || {};
+  const chat = getChat(chatId);
+  const chain = chainForChat(chatId);
+  const cfg = normalizeVisualizer(chain?.visualizer);
+  const all = (cfg.imageResources || []).filter(
+    (r) => r.provider !== 'openai' || S.keys.some((k) => k.id === r.keyId)
+  );
+  const curId = meta.artistId || (meta.provider === 'openai' ? 'key:' + meta.keyId : meta.provider) || 'perchance2';
+  const rows = [...all];
+  if (!rows.some((r) => r.id === curId)) {
+    rows.unshift({
+      id: curId,
+      provider: meta.provider || 'perchance2',
+      keyId: meta.keyId || null,
+      model: meta.model || '',
+      enabled: true,
+    });
+  }
+  const artistOpts = rows
+    .map((r) => `<option value="${esc(r.id)}" ${r.id === curId ? 'selected' : ''}>${esc(frameArtistLabel(r))}</option>`)
+    .join('');
+  const fmt = meta.format || frameFormatOf(meta.width, meta.height);
+  const fmtOpts = [
+    ['landscape', 'Горизонтальный'],
+    ['portrait', 'Портретный'],
+    ['square', 'Квадратный'],
+  ]
+    .map(([v, t]) => `<option value="${v}" ${fmt === v ? 'selected' : ''}>${t}</option>`)
+    .join('');
+  const style = meta.style || 'Cinematic';
+  const styleOpts = [...new Set(['Cinematic', ...PERCHANCE2_STYLES, style].filter(Boolean))]
+    .map((s) => `<option value="${esc(s)}" ${style === s ? 'selected' : ''}>${esc(s)}</option>`)
+    .join('');
+  const styleAll = `<option value="" ${style === '' ? 'selected' : ''}>Без стиля</option>${styleOpts}`;
+  const model = meta.model || (meta.provider === 'perchance2' ? 'sir-image-fast' : '');
+  const modelOpts = PERCHANCE2_MODELS.map((m) => `<option value="${esc(m)}"></option>`).join('');
+  const up = meta.upscale || 'off';
+  const upOpts = [
+    ['off', 'Off — выключен'],
+    ['2', '2× (AI)'],
+    ['4', '4× (AI)'],
+  ]
+    .map(([v, t]) => `<option value="${v}" ${up === v ? 'selected' : ''}>${t}</option>`)
+    .join('');
+  const upm = meta.upscaleModel || 'art';
+  const upmOpts = PERCHANCE2_UPSCALE_MODELS.map(
+    (m) => `<option value="${esc(m)}" ${upm === m ? 'selected' : ''}>${esc(PERCHANCE2_UPSCALE_MODEL_LABELS[m] || m)}</option>`
+  ).join('');
+  const seed = meta.seed === null || meta.seed === undefined ? '' : String(meta.seed);
+  const guidance = meta.guidanceScale ?? 7;
+
+  const body = `<div class="frame-form">
+    <p class="muted small">Здесь только запрос к художнику. Правки уходят сразу ему, составитель промтов не участвует. Меняется только этот кадр, остальные остаются как были.</p>
+    <div class="field">
+      <label>Промт</label>
+      <textarea class="input" id="fr-prompt" rows="6" placeholder="Вставь промт для художника…">${esc(meta.prompt || rec.prompt || '')}</textarea>
+    </div>
+    <div class="frame-sep">---</div>
+    <div class="field">
+      <label>Негативный промт</label>
+      <textarea class="input" id="fr-negative" rows="2">${esc(meta.negativePrompt ?? DEFAULT_NEGATIVE)}</textarea>
+    </div>
+    <div class="frame-sep">---</div>
+    <div class="grid2">
+      <div class="field">
+        <label>Стиль</label>
+        <select class="input" id="fr-style">${styleAll}</select>
+      </div>
+      <div class="field">
+        <label>Размер кадра</label>
+        <select class="input" id="fr-format">${fmtOpts}</select>
+        <div class="field-hint" id="fr-format-hint">${frameFormatHint(fmt)}</div>
+      </div>
+    </div>
+    <div class="frame-sep">---</div>
+    <div class="grid2">
+      <div class="field">
+        <label>Художник</label>
+        <select class="input" id="fr-artist">${artistOpts}</select>
+      </div>
+      <div class="field">
+        <label>Модель</label>
+        <input class="input mono" id="fr-model" list="fr-models" value="${esc(model)}" placeholder="sir-image-fast / sir-image-full">
+        <datalist id="fr-models">${modelOpts}</datalist>
+      </div>
+      <div class="field">
+        <label>Guidance scale</label>
+        <input class="input mono" id="fr-guidance" type="number" min="1" max="30" step="1" value="${esc(guidance)}">
+      </div>
+      <div class="field">
+        <label>Зерно (seed)</label>
+        <input class="input mono" id="fr-seed" type="number" value="${esc(seed)}" placeholder="случайно">
+      </div>
+      <div class="field">
+        <label>Апскейл</label>
+        <select class="input" id="fr-upscale">${upOpts}</select>
+      </div>
+      <div class="field">
+        <label>Модель апскейла</label>
+        <select class="input" id="fr-upscale-model">${upmOpts}</select>
+      </div>
+    </div>
+    <div class="muted small" id="fr-status" role="status" aria-live="polite"></div>
+  </div>`;
+
+  const m = openModal({
+    title: 'Регенерировать кадр',
+    body,
+    footer: `<button class="btn" data-close>Отмена</button><button class="btn btn-primary" id="fr-go">${icon('refresh', 15)} Регенерировать</button>`,
+    size: 'md',
+  });
+  const q = (s) => m.el.querySelector(s);
+  q('#fr-format').onchange = () => {
+    q('#fr-format-hint').textContent = frameFormatHint(q('#fr-format').value);
+  };
+  q('#fr-go').onclick = async () => {
+    const btn = q('#fr-go');
+    const status = q('#fr-status');
+    const prompt = q('#fr-prompt').value.trim();
+    if (!prompt) {
+      status.textContent = 'Вставь промт.';
+      q('#fr-prompt').focus();
+      return;
+    }
+    const artistId = q('#fr-artist').value;
+    const res = rows.find((r) => r.id === artistId) || rows[0];
+    if (!res) {
+      status.textContent = 'Художник не выбран.';
+      return;
+    }
+    const key = res.provider === 'openai' ? S.keys.find((k) => k.id === res.keyId) : null;
+    if (res.provider === 'openai' && !key) {
+      status.textContent = 'Ключ для художника не найден.';
+      return;
+    }
+    const format = q('#fr-format').value;
+    const { width, height } = frameFormatSize(format);
+    const seedRaw = q('#fr-seed').value.trim();
+    const seed = seedRaw === '' ? 1 + Math.floor(Math.random() * 2147483646) : Number(seedRaw);
+    const guidanceRaw = Number(q('#fr-guidance').value);
+    const guidanceScale = Number.isFinite(guidanceRaw) ? Math.max(1, Math.min(30, Math.round(guidanceRaw))) : 7;
+    const style = q('#fr-style').value;
+    const negativePrompt = q('#fr-negative').value;
+    const model = q('#fr-model').value.trim();
+    const upscale = q('#fr-upscale').value;
+    const upscaleModel = q('#fr-upscale-model').value;
+    const timeoutMs = FRAME_TIMEOUTS[res.provider] || 60000;
+    const ctrl = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, timeoutMs);
+    btn.disabled = true;
+    status.textContent = `Рисую: ${frameArtistLabel(res)}…`;
+    try {
+      const blob = await generateImage({
+        provider: res.provider,
+        key,
+        prompt,
+        negativePrompt,
+        width,
+        height,
+        seed,
+        model,
+        style,
+        guidanceScale,
+        upscale,
+        upscaleModel,
+        signal: ctrl.signal,
+        onEvent: (ev) => {
+          if (ev?.type === 'status' && ev.text) status.textContent = ev.text;
+        },
+      });
+      clearTimeout(timer);
+      if (!blob || !blob.size) throw new Error('Сервис вернул пустую картинку.');
+      const newMeta = {
+        ...meta,
+        provider: res.provider,
+        keyId: res.keyId || null,
+        artistId: res.id,
+        artistLabel: frameArtistLabel(res),
+        prompt,
+        negativePrompt,
+        style,
+        format,
+        width,
+        height,
+        model,
+        seed,
+        guidanceScale,
+        upscale,
+        upscaleModel,
+        placeholder: false,
+      };
+      dropImageURL(frameId);
+      await dbPut('images', {
+        ...rec,
+        blob,
+        mime: blob.type || 'image/png',
+        placeholder: false,
+        prompt,
+        meta: newMeta,
+        updatedAt: Date.now(),
+      });
+      const list = messagesOf(chatId);
+      const owner = list.find((x) => (x.trace || []).some((t) => t.imageId === frameId));
+      if (owner) {
+        const newTrace = (owner.trace || []).map((t) =>
+          t.imageId === frameId ? { ...t, status: 'ok', content: prompt, error: null, reason: null } : t
+        );
+        await updateMessage(owner.id, chatId, { trace: newTrace });
+      }
+      m.close();
+      renderMessages();
+      enhanceAll();
+      toast('Кадр обновлён', 'ok');
+    } catch (e) {
+      clearTimeout(timer);
+      const msg = timedOut ? `Художник не ответил за ${Math.round(timeoutMs / 1000)} с.` : e?.message || 'Ошибка';
+      status.textContent = 'Ошибка: ' + msg;
+      btn.disabled = false;
+    }
+  };
 }
 
 function openDrafts(msg) {
@@ -440,7 +733,7 @@ async function runPlain(chatId, text, regen = null, opts = {}) {
   const chat = getChat(chatId);
   const list = messagesOf(chatId);
   const history = historyBefore(list, opts.replyToId);
-  const limit = Number(S.settings.historyLimit) || 12;
+  const limit = Math.max(1, Math.min(999, Number(S.settings.historyLimit) || 999));
   const sys = systemText(chat);
   const messages = [];
   if (sys) messages.push({ role: 'system', content: sys });

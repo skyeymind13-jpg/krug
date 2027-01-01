@@ -128,6 +128,7 @@ export function renderSidebar() {
     <nav class="side-foot">
       <button class="nav-btn ${navActive('blocks')}" data-nav="/blocks">${icon('book', 18)}<span>Блоки</span></button>
       <button class="nav-btn ${navActive('notebooks')}" data-nav="/notebooks">${icon('notes', 18)}<span>Блокноты</span></button>
+      <button class="nav-btn ${navActive('imgtest')}" data-nav="/imgtest">${icon('image', 18)}<span>Тест картинок</span></button>
       <button class="nav-btn ${navActive('settings')}" data-nav="/settings">${icon('settings', 18)}<span>Настройки</span></button>
     </nav>`;
 

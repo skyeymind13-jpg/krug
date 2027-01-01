@@ -388,7 +388,7 @@ export async function startRelayHost({ code, onStatus, onEvent } = {}) {
         type: 'pong',
         ok: true,
         host: 'SamsaraRPG',
-        version: '1.6.0',
+        version: '1.7.0',
       }).catch(() => {});
       return;
     }

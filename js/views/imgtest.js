@@ -128,8 +128,8 @@ export async function renderImageTest(root) {
       </div>
       <div class="field">
         <label>Негативный промт</label>
-        <textarea class="input" id="it-negative" rows="3" placeholder="blurry, low quality, text, watermark">${esc(DEFAULT_NEGATIVE)}</textarea>
-        <div class="field-hint">По умолчанию без NSFW и nudity. Можно стереть или заменить на свой текст.</div>
+        <textarea class="input" id="it-negative" rows="3" placeholder="watermark">${esc(DEFAULT_NEGATIVE)}</textarea>
+        <div class="field-hint">По умолчанию — watermark. Можно стереть или заменить на свой текст.</div>
       </div>
       <div class="grid2">
         <div class="field">
@@ -149,8 +149,8 @@ export async function renderImageTest(root) {
           <input class="input mono" id="it-seed" type="number" placeholder="случайно">
         </div>
         <div class="field">
-          <label>Стиль для Perchance 2 (необязательно)</label>
-          <input class="input" id="it-style" list="it-styles" placeholder="например Cinematic">
+          <label>Стиль для Perchance 2</label>
+          <input class="input" id="it-style" list="it-styles" value="Cinematic" placeholder="Cinematic">
         </div>
       </div>
       <datalist id="it-styles">${PERCHANCE2_STYLES.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>

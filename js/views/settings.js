@@ -60,17 +60,9 @@ export async function renderSettings(root) {
       <div class="card-head"><h2>Ответы</h2></div>
       <div class="field">
         <label>Сколько последних сообщений отправлять ИИ</label>
-        <input class="input narrow" type="number" min="1" max="100" id="history-limit" value="${Number(S.settings.historyLimit) || 12}">
-        <div class="muted small">Больше — ИИ помнит дальше, но каждый запрос дороже.</div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head"><h2>Картинки</h2></div>
-      <p class="muted small">Отдельное окно для проверки промтов и негативных промтов у разных художников. Не связано с чатами и цепочками.</p>
-      <p class="muted small">Параметры Perchance 2 (негатив, стиль, guidance scale, модель, апскейл, модель апскейла) — в «Тесте картинок» и в настройках визуализатора цепочки. Perchance 2 работает в отдельной вкладке: открой её кнопкой «Открыть Perchance 2» и оставь открытой.</p>
-      <div class="row gap wrap">
-        <button class="btn" id="imgtest-btn">${icon('image', 16)} Тест картинок</button>
+        <input class="input narrow" type="number" min="1" max="999" id="history-limit" value="${Math.min(999, Math.max(1, Number(S.settings.historyLimit) || 999))}" ${S.chains.length ? 'disabled' : ''}>
+        <div class="muted small">${S.chains.length ? 'В приложении есть цепочки: в них у каждого шага свой лимит (по умолчанию 999). Это поле действует только для обычных чатов и сейчас неактивно, чтобы не путать.' : 'Действует только для обычных чатов без цепочки. Больше — ИИ помнит дальше, но каждый запрос дороже.'}</div>
+        <div class="muted small" id="history-limit-actual"></div>
       </div>
     </section>
 
@@ -102,7 +94,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.6.0</b></div>
+      <div class="about-row"><span>Версия</span><b>1.7.0</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>
@@ -113,7 +105,6 @@ export async function renderSettings(root) {
 
   root.querySelector('#add-key').onclick = () => keyForm();
   root.querySelector('#to-chat').onclick = goToChat;
-  root.querySelector('#imgtest-btn').onclick = () => navigate('/imgtest');
   const relayEnabledEl = root.querySelector('#relay-enabled');
   const relayCodeEl = root.querySelector('#relay-code');
   relayEnabledEl.onchange = async () => {
@@ -197,7 +188,14 @@ export async function renderSettings(root) {
   const dk = root.querySelector('#default-key');
   if (dk) dk.onchange = () => saveSettings({ defaultKeyId: dk.value });
   const hl = root.querySelector('#history-limit');
-  hl.onchange = () => saveSettings({ historyLimit: Math.max(1, Number(hl.value) || 12) });
+  hl.onchange = async () => {
+    const raw = Number(hl.value);
+    const n = Math.max(1, Math.min(999, Number.isFinite(raw) ? Math.round(raw) : 999));
+    hl.value = String(n);
+    const actual = root.querySelector('#history-limit-actual');
+    if (actual) actual.textContent = raw > 999 ? 'Принято: 999 (максимум)' : `Принято: ${n}`;
+    await saveSettings({ historyLimit: n });
+  };
 
   root.querySelector('#export-btn').onclick = async () => {
     toast('Собираю копию…');

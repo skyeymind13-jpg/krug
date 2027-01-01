@@ -805,3 +805,25 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   line-height: 1.55;
   color: var(--muted);
 }
+
+/* 1.7.0: желаемые визуализации и регенерация кадра */
+.msg-img { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.frame-regen { font-size: 12px; padding: 4px 10px; }
+.frame-stub {
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  width: 100%; padding: 14px; border: 1px dashed var(--line);
+  border-radius: 12px; background: var(--bg-soft); color: var(--muted); font-size: 13px;
+}
+.frame-stub-text { display: flex; gap: 8px; align-items: flex-start; line-height: 1.45; }
+.frame-stub-text .ic { color: var(--accent); flex: none; margin-top: 1px; }
+.frame-sep { text-align: center; color: var(--dim); font-size: 12px; letter-spacing: 2px; margin: 4px 0; user-select: none; }
+.viz-manual-row { margin: 4px 0 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-soft); }
+.wish-list { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.wish-row { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; background: var(--bg-soft); }
+.wish-row.on { border-color: rgba(139, 164, 255, 0.45); }
+.wish-head { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; justify-content: space-between; }
+.wish-skip.off { opacity: 0.55; }
+.wish-body { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.src-picker { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.src-list summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 4px 0; }
+.src-line { display: flex; gap: 6px; font-size: 13px; padding: 2px 0 2px 14px; }

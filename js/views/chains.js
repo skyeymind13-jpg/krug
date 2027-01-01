@@ -18,6 +18,12 @@ import {
   visualizerTemplateLabel,
   applyVisualizerTemplate,
   PERCHANCE_URL,
+  WISH_IDS,
+  WISH_LABELS,
+  WISH_FORMATS,
+  WISH_FORMAT_LABELS,
+  WISH_STYLE_DEFAULT,
+  normalizeSources,
 } from '../visualizer.js';
 import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
 import { esc, clone, uid } from '../util.js';
@@ -478,8 +484,9 @@ function aiFields(n) {
   ${sourceField(n)}
   <div class="access-row">
     <label class="check"><input type="checkbox" data-f="historyEnabled" ${n.historyEnabled !== false ? 'checked' : ''}> История чата</label>
-    <input class="input tiny num" type="number" min="0" max="60" data-f="history" value="${Number(n.history) || 0}" ${n.historyEnabled === false ? 'disabled' : ''} aria-label="Сколько сообщений истории">
+    <input class="input tiny num" type="number" min="0" max="999" data-f="history" value="${Math.min(999, Math.max(0, Number(n.history) || 0))}" ${n.historyEnabled === false ? 'disabled' : ''} aria-label="Сколько сообщений истории">
     <span class="muted small">сообщений</span>
+    <span class="muted small" data-history-actual>Принято: ${Math.min(999, Math.max(0, Number(n.history) || 0))}</span>
   </div>
   <div class="field"><label>Также дописать в блокнот</label>
     <select class="input" data-f="alsoNotebookCode">${notebookOptions(n.alsoNotebookCode, '— не нужно —')}</select>
@@ -691,7 +698,7 @@ function bind(root) {
         }
         if (f === 'historyEnabled') {
           node.historyEnabled = v;
-          if (v && !(Number(node.history) > 0)) node.history = 6;
+          if (v && !(Number(node.history) > 0)) node.history = 999;
           touch();
           renderChainEditor(document.getElementById('view'), chatId);
           return;
@@ -738,7 +745,17 @@ function bind(root) {
           renderChainEditor(document.getElementById('view'), chatId);
           return;
         }
-        if (['history', 'imageSize'].includes(f)) v = Number(v) || 0;
+        if (f === 'history') {
+          const raw = Number(v);
+          const n = Math.max(0, Math.min(999, Number.isFinite(raw) ? Math.round(raw) : 0));
+          node.history = n;
+          inp.value = String(n);
+          const actual = inp.closest('.access-row')?.querySelector('[data-history-actual]');
+          if (actual) actual.textContent = raw > 999 ? 'Принято: 999 (максимум)' : `Принято: ${n}`;
+          touch();
+          return;
+        }
+        if (f === 'imageSize') v = Number(v) || 0;
         node[f] = v;
         if (f === 'output') {
           if (v === 'draft' && !normCode(node.draftCode, '3')) node.draftCode = freeDraftCode(node.id);
@@ -921,7 +938,7 @@ function addNode(kind, root) {
     prompt: '',
     keyId: null,
     model: '',
-    history: 6,
+    history: 999,
     historyEnabled: true,
     sourceCodes: kind === 'ai' || kind === 'parallel' ? [...editorTemplateContext().blockCodes] : [],
     parseJSON: false,
@@ -971,6 +988,114 @@ function addNode(kind, root) {
   setTimeout(() => {
     document.querySelector(`[data-node="${node.id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }, 50);
+}
+
+function artistLabelForWish(res) {
+  if (res.provider === 'openai') {
+    const key = S.keys.find((k) => k.id === res.keyId);
+    return key ? `Ключ: ${keyLabel(key)}` : 'Ключ';
+  }
+  return IMAGE_PRESETS[res.provider]?.label || res.provider;
+}
+
+function wishSourcePicker(sources, wishId) {
+  const src = normalizeSources(sources);
+  const name = wishId ? 'data-wish-source' : 'data-src';
+  const attr = wishId ? ` data-wish-id="${esc(wishId)}"` : '';
+  const blocksHtml = S.blocks.length
+    ? S.blocks
+        .map(
+          (b) =>
+            `<label class="check src-line"><input type="checkbox" ${name}="block" data-id="${esc(b.id)}"${attr} ${src.blockIds.includes(b.id) ? 'checked' : ''}> ${esc(b.code || '')} ${esc(b.name || '')}</label>`
+        )
+        .join('')
+    : '<span class="muted small">Блоков нет</span>';
+  const notebooksHtml = S.notebooks.length
+    ? S.notebooks
+        .map(
+          (nb) =>
+            `<label class="check src-line"><input type="checkbox" ${name}="notebook" data-id="${esc(nb.id)}"${attr} ${src.notebookIds.includes(nb.id) ? 'checked' : ''}> ${esc(nb.code || '')} ${esc(nb.name || '')}</label>`
+        )
+        .join('')
+    : '<span class="muted small">Блокнотов нет</span>';
+  return `<div class="src-picker">
+    <label class="check"><input type="checkbox" ${name}="history"${attr} ${src.history ? 'checked' : ''}> История (последние 8 сообщений)</label>
+    <details class="src-list"><summary>Блоки (${src.blockIds.length})</summary>${blocksHtml}</details>
+    <details class="src-list"><summary>Блокноты (${src.notebookIds.length})</summary>${notebooksHtml}</details>
+  </div>`;
+}
+
+function wishEditorHTML(wish, cfg) {
+  const id = wish.id;
+  const artists = (cfg.imageResources || []).filter(
+    (r) => r.provider !== 'openai' || S.keys.some((k) => k.id === r.keyId)
+  );
+  const artistOpts = artists
+    .map((r) => `<option value="${esc(r.id)}" ${wish.artist === r.id ? 'selected' : ''}>${esc(artistLabelForWish(r))}</option>`)
+    .join('');
+  const extraArtist = artists.some((r) => r.id === wish.artist)
+    ? ''
+    : `<option value="${esc(wish.artist)}" selected>${esc(wish.artist)}</option>`;
+  const styleOpts = [...new Set([WISH_STYLE_DEFAULT, ...PERCHANCE2_STYLES, wish.style].filter(Boolean))]
+    .map((s) => `<option value="${esc(s)}" ${wish.style === s ? 'selected' : ''}>${esc(s)}</option>`)
+    .join('');
+  const styleAll = `<option value="" ${wish.style === '' ? 'selected' : ''}>Без стиля</option>${styleOpts}`;
+  const fmtOpts = WISH_FORMATS.map(
+    (f) => `<option value="${f}" ${wish.format === f ? 'selected' : ''}>${esc(WISH_FORMAT_LABELS[f])}</option>`
+  ).join('');
+  const upOpts = [
+    ['off', 'Off — выключен'],
+    ['2', '2× (AI)'],
+    ['4', '4× (AI)'],
+  ]
+    .map(([v, t]) => `<option value="${v}" ${wish.upscale === v ? 'selected' : ''}>${t}</option>`)
+    .join('');
+  const upmOpts = PERCHANCE2_UPSCALE_MODELS.map(
+    (m) => `<option value="${esc(m)}" ${wish.upscaleModel === m ? 'selected' : ''}>${esc(PERCHANCE2_UPSCALE_MODEL_LABELS[m] || m)}</option>`
+  ).join('');
+  const nameField =
+    id === 'hero1' || id === 'hero2'
+      ? `<div class="field"><label>Имя персонажа</label><input class="input" data-wish-field="name" data-wish-id="${id}" value="${esc(wish.name)}" placeholder="Впиши имя того, кого нужно показать обязательно"></div>`
+      : '';
+  return `<div class="wish-body">
+    ${nameField}
+    <div class="field">
+      <label>Главный промт (доминирующий, на русском)</label>
+      <textarea class="input" data-wish-field="prompt" data-wish-id="${id}" rows="2" placeholder="Приоритетные пожелания: что в кадре, свет, стиль, детали НПС… Если пусто — только правило и выбранные источники.">${esc(wish.prompt)}</textarea>
+    </div>
+    <div class="grid2">
+      <div class="field"><label>Стиль</label><select class="input" data-wish-field="style" data-wish-id="${id}">${styleAll}</select></div>
+      <div class="field"><label>Формат</label><select class="input" data-wish-field="format" data-wish-id="${id}">${fmtOpts}</select></div>
+      <div class="field"><label>Художник</label><select class="input" data-wish-field="artist" data-wish-id="${id}">${extraArtist}${artistOpts}</select></div>
+      <div class="field"><label>Модель</label><input class="input mono" data-wish-field="model" data-wish-id="${id}" value="${esc(wish.model)}" list="viz-p2-models" placeholder="sir-image-fast / sir-image-full"></div>
+      <div class="field"><label>Негативный промт</label><input class="input" data-wish-field="negativePrompt" data-wish-id="${id}" value="${esc(wish.negativePrompt)}" placeholder="watermark"></div>
+      <div class="field"><label>Guidance scale</label><input class="input mono" type="number" min="1" max="30" step="1" data-wish-field="guidanceScale" data-wish-id="${id}" value="${esc(wish.guidanceScale)}"></div>
+      <div class="field"><label>Апскейл</label><select class="input" data-wish-field="upscale" data-wish-id="${id}">${upOpts}</select></div>
+      <div class="field"><label>Модель апскейла</label><select class="input" data-wish-field="upscaleModel" data-wish-id="${id}">${upmOpts}</select></div>
+      <div class="field"><label>Зерно (seed)</label><input class="input mono" type="number" data-wish-field="seed" data-wish-id="${id}" value="${esc(wish.seed)}" placeholder="случайно"></div>
+    </div>
+    <details class="src-list"><summary>Источники для этой галочки</summary>${wishSourcePicker(wish.sources, id)}</details>
+  </div>`;
+}
+
+function wishesHTML(cfg) {
+  return WISH_IDS.map((id) => {
+    const w = cfg.wishes.find((x) => x.id === id);
+    if (!w) return '';
+    return `<div class="wish-row ${w.enabled ? 'on' : ''}">
+      <div class="wish-head">
+        <label class="check wish-check"><input type="checkbox" data-wish-toggle="${id}" ${w.enabled ? 'checked' : ''}> ${esc(WISH_LABELS[id])}</label>
+        <label class="check wish-skip ${w.enabled ? '' : 'off'}" title="${w.enabled ? 'Не составлять промт и не рисовать: в чат придёт заглушка с кнопкой регенерировать' : 'Сначала отметь галочку'}"><input type="checkbox" data-wish-field="skipPrompt" data-wish-id="${id}" ${w.skipPrompt ? 'checked' : ''} ${w.enabled ? '' : 'disabled'}> Без генерации (заглушка)</label>
+      </div>
+      ${w.enabled ? wishEditorHTML(w, cfg) : ''}
+    </div>`;
+  }).join('');
+}
+
+function toggleId(list, id, on) {
+  const i = list.indexOf(id);
+  if (on && i < 0) list.push(id);
+  if (!on && i >= 0) list.splice(i, 1);
 }
 
 function renderVisualizerBox(root) {
@@ -1030,7 +1155,11 @@ function renderVisualizerBox(root) {
       <h2>${icon('image', 18)} Визуализатор</h2>
       <label class="check viz-enabled"><input type="checkbox" id="viz-enabled" ${cfg.enabled ? 'checked' : ''}> Включён для цепочки</label>
     </div>
-    <p class="muted small">После ответа последнего ИИ-шага визуализатор сам определит 1–4 сцены, составит промты и нарисует картинки. Картинки никогда не отправляются ИИ и не проверяются им. Художники перебираются сверху вниз; по умолчанию сначала Perchance 2, потом Pollinations, AI Horde и Perchance 1 (выключен). Каждый художник получает две попытки: если первая не удалась, визуализатор ждёт 60 секунд и пробует его же ещё раз; после второго отказа переходит к следующему. Первый ответивший художник рисует и остальные кадры. Если весь список не ответил по два раза — приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные.</p>
+    <div class="viz-manual-row">
+      <label class="check"><input type="checkbox" id="viz-manual" ${cfg.manualFrames ? 'checked' : ''}> Ручной режим количества кадров</label>
+      <div class="field-hint">Выключен — визуализатор сам определяет 1–4 сцены, а отмеченные галочки ниже <b>добавляют</b> к ним обязательные кадры. Включён — определение сцен пропускается, рисуются только кадры отмеченных галочек (по одному на галочку).</div>
+    </div>
+    <p class="muted small">После ответа последнего ИИ-шага визуализатор в обычном режиме определяет 1–4 сцены, составляет промты и рисует кадры; отмеченные ниже «Желаемые визуализации» добавляются к ним как обязательные. В ручном режиме определение сцен пропускается — рисуются только кадры отмеченных галочек. Картинки никогда не отправляются ИИ и не проверяются им. Художники перебираются сверху вниз; по умолчанию сначала Perchance 2, потом Pollinations, AI Horde и Perchance 1 (выключен). Каждый художник получает две попытки: если первая не удалась, визуализатор ждёт 60 секунд и пробует его же ещё раз; после второго отказа переходит к следующему. Первый ответивший художник рисует и остальные кадры. Если весь список не ответил по два раза — приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные; у желаемых визуализаций формат выбирается в галочке.</p>
 
     <div class="field">
       <label>Шаблон визуализатора</label>
@@ -1049,6 +1178,19 @@ function renderVisualizerBox(root) {
       <div class="field-hint">Шаблон сохраняет промты, логику и порядок ресурсов. Галочка «Включён» остаётся настройкой этой цепочки.</div>
     </div>
 
+    <div class="viz-block">
+      <div class="viz-block-title">Источники для обычного визуализатора (план и промты)</div>
+      <div class="field-hint">Отметь только то, что нужно: история (последние 8 сообщений), блоки, блокноты. Раньше брались все блокноты и все блоки чата — теперь только выбранное.</div>
+      ${wishSourcePicker(cfg.sources, '')}
+    </div>
+
+    <div class="viz-block" id="viz-wishes">
+      <div class="viz-block-title">Желаемые визуализации</div>
+      <div class="field-hint">Каждая отмеченная галочка даёт один кадр. У галочек 2 и 3 впиши имя — персонаж будет нарисован по описанию из источников, даже если его нет в сцене. Галочки 4 и 5 выбирают НПС из сцены по баллам: карточка (блок с именем) — 4, прямой диалог — 2, присутствие — 1; при равенстве — кто первым упомянут в последнем ответе. НПС из галочек 2/3 в выбор 4/5 не попадают. «Без генерации» присылает заглушку с кнопкой регенерировать и пустым промтом.</div>
+      <div class="wish-list">${wishesHTML(cfg)}</div>
+    </div>
+    <datalist id="viz-p2-models">${PERCHANCE2_MODELS.map((m) => `<option value="${esc(m)}"></option>`).join('')}</datalist>
+
     <details class="adv" ${cfg.enabled ? 'open' : ''}>
       <summary>Логика и промты визуализатора</summary>
       <div class="field" style="margin-top:10px">
@@ -1065,13 +1207,13 @@ function renderVisualizerBox(root) {
       <summary>Параметры Perchance 2 (api-gen)</summary>
       <div class="field">
         <label>Негативный промт для Perchance 1 и 2</label>
-        <textarea class="input" data-viz-field="perchanceNegativePrompt" rows="3" placeholder="blurry, low quality, text, watermark">${esc(cfg.perchanceNegativePrompt)}</textarea>
-        <div class="field-hint">По умолчанию здесь нет NSFW и nudity — только blurry, low quality, text, watermark. Можно изменить или оставить пустым.</div>
+        <textarea class="input" data-viz-field="perchanceNegativePrompt" rows="3" placeholder="watermark">${esc(cfg.perchanceNegativePrompt)}</textarea>
+        <div class="field-hint">По умолчанию — watermark. Можно изменить или оставить пустым.</div>
       </div>
       <div class="field">
         <label>Art Style (стиль Perchance 2, необязательно)</label>
-        <input class="input" data-viz-field="perchance2Style" list="viz-p2-styles" value="${esc(cfg.perchance2Style || '')}" placeholder="например Cinematic или Painted Anime">
-        <div class="field-hint">Название стиля из api-gen (79 вариантов — подсказываются при вводе). Пусто — без стиля: промт идёт как есть. У Perchance 1 выбора стиля нет.</div>
+        <input class="input" data-viz-field="perchance2Style" list="viz-p2-styles" value="${esc(cfg.perchance2Style || '')}" placeholder="Cinematic">
+        <div class="field-hint">Название стиля из api-gen (79 вариантов — подсказываются при вводе). По умолчанию Cinematic. Пусто — без стиля: промт идёт как есть. У Perchance 1 выбора стиля нет.</div>
       </div>
       <datalist id="viz-p2-styles">${PERCHANCE2_STYLES.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
       <div class="grid2">
@@ -1095,7 +1237,7 @@ function renderVisualizerBox(root) {
           </select>
         </div>
       </div>
-      <div class="field-hint">Модель (sir-image-fast / sir-image-full) выбирается в строке «Perchance 2» в списке художников ниже. Формат кадра визуализатор задаёт сам (портрет или общий план), зерно — случайное на каждый кадр, картинка всегда одна на кадр. Shape, Seed и How many можно задать в «Тесте картинок».</div>
+      <div class="field-hint">Для обычных кадров модель Perchance 2 (sir-image-fast / sir-image-full) выбирается в строке «Perchance 2» в списке художников ниже, формат — портрет или общий план, зерно — случайное на каждый кадр. У желаемых визуализаций модель, формат, стиль, зерно и прочее выбираются в галочке. Shape, Seed и How many можно задать в «Тесте картинок».</div>
     </details>
 
     <div class="viz-block">
@@ -1116,7 +1258,6 @@ function renderVisualizerBox(root) {
       <div class="row gap wrap" style="margin-top:8px">
         <button class="btn btn-sm" id="viz-open-p2">${icon('link', 14)} Открыть Perchance 2</button>
         <button class="btn btn-sm" id="viz-check-p2">${icon('refresh', 14)} Проверить связь с Perchance 2</button>
-        <button class="btn btn-sm" id="viz-imgtest">${icon('image', 14)} Тест картинок</button>
         <button class="btn btn-sm" id="viz-relay">${icon('link', 14)} Посредник (ПК)</button>
         <button class="btn btn-sm" id="viz-perchance">${icon('link', 14)} Открыть Perchance (ручной режим)</button>
       </div>
@@ -1141,8 +1282,67 @@ function renderVisualizerBox(root) {
     saveBox();
     renderVisualizerBox(root);
   };
+  box.querySelector('#viz-manual').onchange = (e) => {
+    cfg.manualFrames = e.target.checked;
+    saveBox();
+    renderVisualizerBox(root);
+  };
+  box.querySelectorAll('[data-wish-toggle]').forEach((cb) => {
+    cb.onchange = () => {
+      const w = cfg.wishes.find((x) => x.id === cb.dataset.wishToggle);
+      if (!w) return;
+      w.enabled = cb.checked;
+      if (!w.enabled) w.skipPrompt = false;
+      saveBox();
+      renderVisualizerBox(root);
+    };
+  });
+  box.querySelectorAll('[data-wish-field]').forEach((inp) => {
+    inp.onchange = () => {
+      const w = cfg.wishes.find((x) => x.id === inp.dataset.wishId);
+      if (!w) return;
+      const f = inp.dataset.wishField;
+      if (f === 'skipPrompt') {
+        if (!w.enabled) {
+          inp.checked = false;
+          return;
+        }
+        w.skipPrompt = inp.checked;
+      } else if (f === 'guidanceScale') {
+        const n = Number(inp.value);
+        w.guidanceScale = Number.isFinite(n) ? Math.max(1, Math.min(30, Math.round(n))) : 7;
+        inp.value = String(w.guidanceScale);
+      } else if (f === 'seed') {
+        const raw = String(inp.value).trim();
+        w.seed = raw === '' ? '' : Number.isFinite(Number(raw)) ? String(Math.trunc(Number(raw))) : '';
+        inp.value = w.seed;
+      } else {
+        w[f] = inp.value;
+      }
+      saveBox();
+    };
+  });
+  box.querySelectorAll('[data-src]').forEach((cb) => {
+    cb.onchange = () => {
+      const kind = cb.dataset.src;
+      if (kind === 'history') cfg.sources.history = cb.checked;
+      else if (kind === 'block') toggleId(cfg.sources.blockIds, cb.dataset.id, cb.checked);
+      else if (kind === 'notebook') toggleId(cfg.sources.notebookIds, cb.dataset.id, cb.checked);
+      saveBox();
+    };
+  });
+  box.querySelectorAll('[data-wish-source]').forEach((cb) => {
+    cb.onchange = () => {
+      const w = cfg.wishes.find((x) => x.id === cb.dataset.wishId);
+      if (!w) return;
+      const kind = cb.dataset.wishSource;
+      if (kind === 'history') w.sources.history = cb.checked;
+      else if (kind === 'block') toggleId(w.sources.blockIds, cb.dataset.id, cb.checked);
+      else if (kind === 'notebook') toggleId(w.sources.notebookIds, cb.dataset.id, cb.checked);
+      saveBox();
+    };
+  });
   box.querySelector('#viz-perchance').onclick = () => window.open(PERCHANCE_URL, '_blank', 'noopener');
-  box.querySelector('#viz-imgtest').onclick = () => navigate('/imgtest');
   box.querySelector('#viz-relay').onclick = () => navigate('/relay');
   box.querySelector('#viz-open-p2').onclick = () => {
     if (!openPerchance2Tab()) {
@@ -1175,7 +1375,7 @@ function renderVisualizerBox(root) {
   box.querySelector('#viz-save-tpl').onclick = async () => {
     const name = await promptDlg('Сохранить визуализатор как шаблон', {
       value: '',
-      hint: 'Сохранятся промты, параметры Perchance 2, порядок и выбор текстовых ресурсов и художников.',
+      hint: 'Сохранятся промты, параметры Perchance 2, ручной режим, галочки желаемых визуализаций, источники, порядок и выбор текстовых ресурсов и художников.',
     });
     if (name === null) return;
     const clean = name.trim();
@@ -1195,6 +1395,9 @@ function renderVisualizerBox(root) {
       perchance2GuidanceScale: cfg.perchance2GuidanceScale,
       perchance2Upscale: cfg.perchance2Upscale,
       perchance2UpscaleModel: cfg.perchance2UpscaleModel,
+      manualFrames: cfg.manualFrames,
+      sources: clone(cfg.sources),
+      wishes: clone(cfg.wishes),
       textResources: clone(cfg.textResources),
       imageResources: clone(cfg.imageResources),
       user: true,

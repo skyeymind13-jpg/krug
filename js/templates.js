@@ -1,4 +1,4 @@
-// Встроенные схемы цепочек и шагов. Все шаги уже используют трёхзначные
+﻿// Встроенные схемы цепочек и шагов. Все шаги уже используют трёхзначные
 // коды и список источников; старые поля (notebooks/drafts/useBlocks) не нужны.
 import { uid } from './util.js';
 
@@ -12,7 +12,7 @@ function node(over = {}) {
     prompt: '',
     keyId: null,
     model: '',
-    history: 6,
+    history: 999,
     historyEnabled: true,
     sourceCodes: [],
     parseJSON: false,
@@ -60,7 +60,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Автор',
     tplName: 'Автор: один ответ',
     output: 'answer',
-    history: 12,
+    history: 999,
     sourceCodes: [...blocks],
     prompt:
       'Ты — автор интерактивной истории. Продолжай сцену живо и подробно, 3–5 абзацев. Пиши только от лица мира и персонажей, не говори за игрока и не задавай вопросов вне сцены. Учитывай всё, что уже произошло.',
@@ -72,7 +72,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Режиссёр',
     tplName: 'Режиссёр: разбор сцены',
     output: 'draft',
-    history: 10,
+    history: 999,
     sourceCodes: [...blocks],
     prompt:
       'Ты — режиссёр истории. Кратко разбери последнюю сцену: что происходит, чего хотят персонажи, какие детали важны, какой поворот уместен дальше. Пиши списком, без финального художественного текста.',
@@ -82,7 +82,7 @@ export function chainTemplates(ctx = {}) {
     tplName: 'Автор: по разбору',
     output: 'answer',
     deps: [director.id],
-    history: 10,
+    history: 999,
     prompt:
       'Ты — автор интерактивной истории. На основе разбора режиссёра напиши продолжение сцены: 3–5 абзацев, живой язык, детали, диалоги. Не говори за игрока.',
   });
@@ -94,7 +94,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Сценарист',
     tplName: 'Сценарист: блокнот НПС',
     output: 'draft',
-    history: 8,
+    history: 999,
     sourceCodes: withNpc,
     prompt:
       'Ты — сценарист. Опираясь на блокнот с персонажами, предложи, как в этой сцене действуют и говорят НПС. Коротко: реплики, намерения, детали. Без финального текста.',
@@ -103,7 +103,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Хранитель мира',
     tplName: 'Хранитель мира: глобальные события',
     output: 'draft',
-    history: 8,
+    history: 999,
     sourceCodes: withWorld,
     prompt:
       'Ты — хранитель мира. Опираясь на блокнот глобальных событий, напомни, что сейчас важно в мире и как это влияет на сцену. Кратко, списком.',
@@ -113,7 +113,7 @@ export function chainTemplates(ctx = {}) {
     tplName: 'Автор: слияние материалов',
     output: 'answer',
     deps: [scenarist.id, keeper.id],
-    history: 10,
+    history: 999,
     prompt:
       'Ты — автор интерактивной истории. Сшей материалы сценариста и хранителя мира в одно продолжение сцены: 3–5 абзацев, живой язык, без противоречий с уже известным. Не говори за игрока.',
   });
@@ -125,7 +125,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Ветка: сцена',
     tplName: 'Ветка: сцена',
     output: 'draft',
-    history: 8,
+    history: 999,
     sourceCodes: [...blocks],
     prompt: 'Ты отвечаешь только за сцену: действия, диалоги, атмосферу. Кратко набросай, что происходит в этой сцене дальше.',
   });
@@ -133,7 +133,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Ветка: мир',
     tplName: 'Ветка: мир',
     output: 'draft',
-    history: 8,
+    history: 999,
     sourceCodes: [...blocks],
     prompt: 'Ты отвечаешь только за мир вокруг сцены: обстановка, время, погода, слухи, последствия. Кратко набросай 4–6 деталей.',
   });
@@ -142,7 +142,7 @@ export function chainTemplates(ctx = {}) {
     tplName: 'Слияние: сцена и мир',
     output: 'answer',
     deps: [scene.id, worldBranch.id],
-    history: 10,
+    history: 999,
     prompt:
       'Ты — автор интерактивной истории. Соедини наброски сцены и мира в одно цельное продолжение: 3–5 абзацев, живой язык, никаких следов черновиков. Не говори за игрока.',
   });
@@ -154,7 +154,7 @@ export function chainTemplates(ctx = {}) {
     name: 'Маршрутизатор',
     tplName: 'Маршрутизатор: JSON',
     output: 'draft',
-    history: 8,
+    history: 999,
     sourceCodes: [...blocks],
     parseJSON: true,
     prompt: `Ты — режиссёр-маршрутизатор. Проанализируй последнее сообщение игрока и историю.
@@ -206,7 +206,7 @@ image_prompt заполняй всегда. new_npc — только если в
     output: 'notebook',
     notebookCode: npc,
     noteTitle: '{{json:' + 'ROUTER' + '.new_npc.name}}',
-    history: 4,
+    history: 999,
     sourceCodes: withNpc,
     prompt:
       'Опиши нового персонажа для блокнота: имя, внешность, характер, манера речи, чего хочет. 2–3 предложения, только факты.',
@@ -227,7 +227,7 @@ image_prompt заполняй всегда. new_npc — только если в
     tplName: 'Автор: по маршрутизатору',
     output: 'answer',
     deps: [router.id],
-    history: 12,
+    history: 999,
     prompt:
       'Ты — автор интерактивной истории. Опираясь на разбор маршрутизатора, напиши продолжение сцены: 3–5 абзацев, живой язык, детали. Не говори за игрока.',
   });

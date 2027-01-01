@@ -97,7 +97,7 @@ function buildMessages(node, ctx) {
   // вместо выполнения системного промта шага. Роли игрока и ИИ сохраняем
   // только текстом, чтобы шаг мог следить за хронологией.
   const useHistory = node.historyEnabled !== false;
-  const n = useHistory ? Math.max(0, num(node.history, 6)) : 0;
+  const n = useHistory ? Math.max(0, num(node.history, 999)) : 0;
   const hist = n > 0 ? history.slice(-n) : [];
   if (hist.length) {
     messages.push({

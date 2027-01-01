@@ -11,8 +11,8 @@ export const PERCHANCE1_URL = 'https://a485ca10d45752b37a2b42b5434df493.perchanc
 export const PERCHANCE1_PAGE = 'https://perchance.org/perchance-ai-api';
 export const PERCHANCE2_URL = 'https://01e9c68588f4cf75fe100b22047b68d6.perchance.org/perchance-image-api';
 export const PERCHANCE2_PAGE = 'https://perchance.org/perchance-image-api';
-// Негатив по умолчанию — без NSFW/nudity: они избыточно режут взрослые кадры.
-export const DEFAULT_NEGATIVE = 'blurry, low quality, text, watermark';
+// Негатив по умолчанию — только watermark (по просьбе пользователя).
+export const DEFAULT_NEGATIVE = 'watermark';
 
 // Значения из формы api-gen (список стилей — из выпадающего списка страницы).
 export const PERCHANCE2_STYLES = [

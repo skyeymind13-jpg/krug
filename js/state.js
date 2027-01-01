@@ -3,7 +3,7 @@ import { uid, clone } from './util.js';
 import { nextCode, normCode, normSourceCode } from './codes.js';
 
 export const S = {
-  settings: { id: 'app', defaultKeyId: null, lastExportAt: null, onboarded: false },
+  settings: { id: 'app', defaultKeyId: null, lastExportAt: null, onboarded: false, historyLimit: 999 },
   keys: [],
   chats: [],
   folders: [],
@@ -204,7 +204,34 @@ async function migrateChains() {
       if (node.type === 'ai' && node.draftCode) nodeDraftSlot(chain, node);
     }
 
+    // 6. 1.7.0: у всех шагов истории — 999 сообщений (раньше было 6/8/10/12),
+    // стиль по умолчанию — Cinematic, негатив — watermark. Мигрируем один раз
+    // на цепочку; дальше пользователь может менять сам.
+    if (!chain.v17Migrated) {
+      for (const node of nodes) {
+        if (node.type === 'ai') node.history = 999;
+      }
+      const viz = chain.visualizer;
+      if (viz && typeof viz === 'object') {
+        viz.perchanceNegativePrompt = 'watermark';
+        viz.perchance2Style = 'Cinematic';
+      }
+      chain.v17Migrated = true;
+    }
+
     if (JSON.stringify(chain) !== before) await db.put('chains', chain);
+  }
+  if (!S.settings.v17TemplatesMigrated) {
+    if (Array.isArray(S.settings.visualizerTemplates)) {
+      for (const t of S.settings.visualizerTemplates) {
+        if (t && typeof t === 'object') {
+          t.perchanceNegativePrompt = 'watermark';
+          t.perchance2Style = 'Cinematic';
+        }
+      }
+    }
+    S.settings.v17TemplatesMigrated = true;
+    await db.put('settings', S.settings);
   }
 }
 
@@ -703,7 +730,7 @@ export function chainForChat(chatId) {
   return S.chains.find((c) => c.chatId === chatId) || null;
 }
 export async function saveChain(chain) {
-  const rec = { ...chain, id: chain.id || uid('ch_'), updatedAt: Date.now() };
+  const rec = { ...chain, id: chain.id || uid('ch_'), updatedAt: Date.now(), v17Migrated: true };
   await db.put('chains', rec);
   const i = S.chains.findIndex((c) => c.id === rec.id);
   if (i >= 0) S.chains[i] = rec;
