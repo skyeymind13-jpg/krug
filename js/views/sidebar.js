@@ -100,7 +100,7 @@ export function renderSidebar() {
 
   el.innerHTML = `
     <div class="side-head">
-      <div class="brand"><span class="brand-mark">${icon('chat', 18)}</span><span>Круг</span></div>
+      <div class="brand"><span class="brand-mark">${icon('chat', 18)}</span><span>SamsaraRPG</span></div>
       <button class="icon-btn" id="new-chat" title="Новый чат">${icon('plus', 20)}</button>
     </div>
     <div class="side-search">

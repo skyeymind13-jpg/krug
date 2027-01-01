@@ -5,6 +5,7 @@ import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
 import { esc, download, bytesHuman, fmtWhen, clone } from '../util.js';
 import { renderSidebar } from './sidebar.js';
 import { goToChat, navigate } from '../router.js';
+import { normalizeRelayCode, pingRelay } from '../relay.js';
 
 function keyCard(k) {
   const p = PRESETS[k.provider] || PRESETS.custom;
@@ -67,8 +68,24 @@ export async function renderSettings(root) {
     <section class="card">
       <div class="card-head"><h2>Картинки</h2></div>
       <p class="muted small">Отдельное окно для проверки промтов и негативных промтов у разных художников. Не связано с чатами и цепочками.</p>
+      <p class="muted small">Параметры Perchance 2 (негатив, стиль, guidance scale, модель, апскейл, модель апскейла) — в «Тесте картинок» и в настройках визуализатора цепочки. Perchance 2 работает в отдельной вкладке: открой её кнопкой «Открыть Perchance 2» и оставь открытой.</p>
       <div class="row gap wrap">
         <button class="btn" id="imgtest-btn">${icon('image', 16)} Тест картинок</button>
+      </div>
+    </section>
+
+    <section class="card" id="relay-card">
+      <div class="card-head"><h2>ПК-посредник для Perchance</h2></div>
+      <p class="muted small">Если Perchance 2 не работает на телефоне, его может рисовать компьютер. На ПК открой SamsaraRPG в браузере → «Посредник (ПК)», нажми там «Открыть Perchance 2 (вкладка)», оставь обе вкладки открытыми и введи код с экрана посредника здесь. Пока включено, Perchance 2 рисует ПК. Perchance 1 пока не работает в приложении и оставлен в коде для будущих работ.</p>
+      <label class="check"><input type="checkbox" id="relay-enabled" ${S.settings.relayEnabled ? 'checked' : ''}> Использовать ПК-посредника для Perchance 2</label>
+      <div class="field" style="margin-top:10px">
+        <label>Код посредника</label>
+        <div class="row gap wrap">
+          <input class="input mono" id="relay-code" value="${esc(S.settings.relayCode || '')}" placeholder="например abcde23456" autocomplete="off">
+          <button class="btn btn-sm" id="relay-check">${icon('refresh', 14)} Проверить связь с ПК</button>
+          <button class="btn btn-sm" id="relay-open">${icon('link', 14)} Открыть «Посредник (ПК)»</button>
+        </div>
+        <div class="field-hint">Код показывается на компьютере на странице «Посредник (ПК)». Пока посредник включён, телефон отправляет запросы через публичный MQTT-сервер; промты и картинки проходят через него. ПК должен быть включён, вкладка открыта, интернет работать.</div>
       </div>
     </section>
 
@@ -85,7 +102,7 @@ export async function renderSettings(root) {
 
     <section class="card">
       <div class="card-head"><h2>Приложение</h2></div>
-      <div class="about-row"><span>Версия</span><b>1.5.0</b></div>
+      <div class="about-row"><span>Версия</span><b>1.6.0</b></div>
       <div class="about-row"><span>Хранилище</span><b id="storage-info">…</b></div>
       <div class="row gap wrap" style="margin-top:12px">
         <button class="btn" id="install-btn" hidden>${icon('download', 16)} Установить на телефон</button>
@@ -97,6 +114,43 @@ export async function renderSettings(root) {
   root.querySelector('#add-key').onclick = () => keyForm();
   root.querySelector('#to-chat').onclick = goToChat;
   root.querySelector('#imgtest-btn').onclick = () => navigate('/imgtest');
+  const relayEnabledEl = root.querySelector('#relay-enabled');
+  const relayCodeEl = root.querySelector('#relay-code');
+  relayEnabledEl.onchange = async () => {
+    const code = normalizeRelayCode(relayCodeEl.value);
+    if (relayEnabledEl.checked && !code) {
+      toast('Сначала введи код посредника с ПК', 'warn');
+      relayEnabledEl.checked = false;
+      return;
+    }
+    relayCodeEl.value = code;
+    await saveSettings({ relayEnabled: relayEnabledEl.checked, relayCode: code });
+    toast(relayEnabledEl.checked ? 'ПК-посредник включён' : 'ПК-посредник выключен', 'ok');
+  };
+  relayCodeEl.onchange = async () => {
+    const code = normalizeRelayCode(relayCodeEl.value);
+    relayCodeEl.value = code;
+    await saveSettings({ relayCode: code });
+  };
+  root.querySelector('#relay-check').onclick = async () => {
+    const code = normalizeRelayCode(relayCodeEl.value);
+    if (!code) return toast('Введи код посредника с ПК', 'warn');
+    relayCodeEl.value = code;
+    await saveSettings({ relayCode: code });
+    const btn = root.querySelector('#relay-check');
+    btn.disabled = true;
+    try {
+      const ok = await pingRelay(code, 12000);
+      toast(
+        ok ? 'ПК-посредник на связи' : 'ПК-посредник не ответил. Проверь, что ПК включён и вкладка «Посредник (ПК)» открыта.',
+        ok ? 'ok' : 'err',
+        5000
+      );
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  root.querySelector('#relay-open').onclick = () => navigate('/relay');
   root.querySelectorAll('[data-star]').forEach(
     (b) =>
       (b.onclick = async () => {
@@ -148,7 +202,7 @@ export async function renderSettings(root) {
   root.querySelector('#export-btn').onclick = async () => {
     toast('Собираю копию…');
     const dump = await exportAll();
-    const name = `krug-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const name = `samsara-backup-${new Date().toISOString().slice(0, 10)}.json`;
     download(name, new Blob([JSON.stringify(dump)], { type: 'application/json' }));
     await saveSettings({ lastExportAt: Date.now() });
     toast('Копия сохранена', 'ok');

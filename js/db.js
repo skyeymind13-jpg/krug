@@ -112,7 +112,7 @@ export async function exportAll() {
 }
 
 export async function importAll(dump, { replace = true } = {}) {
-  if (!dump || dump.app !== 'krug' || !dump.data) throw new Error('Это не файл резервной копии «Круга».');
+  if (!dump || dump.app !== 'krug' || !dump.data) throw new Error('Это не файл резервной копии SamsaraRPG.');
   if (replace) {
     for (const store of Object.keys(STORES)) await clearStore(store);
   }

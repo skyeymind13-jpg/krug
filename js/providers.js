@@ -1,5 +1,6 @@
 // Общение с сервисами ИИ. Ключи никуда не уходят, кроме самого сервиса.
 import { generatePerchance1, generatePerchance2, DEFAULT_NEGATIVE } from './perchance.js';
+import { isRelayActive, generateViaRelay } from './relay.js';
 
 export const PRESETS = {
   deepseek: {
@@ -150,7 +151,7 @@ function authHeaders(key) {
   if (key.apiKey) h.Authorization = 'Bearer ' + key.apiKey;
   if (key.provider === 'openrouter') {
     h['HTTP-Referer'] = location.origin;
-    h['X-Title'] = 'Круг';
+    h['X-Title'] = 'SamsaraRPG';
   }
   return h;
 }
@@ -424,30 +425,47 @@ async function imageFromAIHorde({ prompt, width, height, model, signal }) {
   throw new ApiError('AI Horde слишком долго не отвечает.');
 }
 
-export async function generateImage({ provider, key, prompt, size = 1024, width, height, seed, model, signal, negativePrompt, style }) {
+export async function generateImage({
+  provider,
+  key,
+  prompt,
+  size = 1024,
+  width,
+  height,
+  seed,
+  model,
+  signal,
+  negativePrompt,
+  style,
+  guidanceScale,
+  upscale,
+  upscaleModel,
+  numImages,
+  returnAll,
+  onEvent,
+}) {
   const w = Math.max(64, Number(width) || Number(size) || 1024);
   const h = Math.max(64, Number(height) || Number(size) || 1024);
-  if (provider === 'perchance1') {
-    return generatePerchance1({
+  if (provider === 'perchance1' || provider === 'perchance2') {
+    const args = {
       prompt,
       negativePrompt: negativePrompt ?? DEFAULT_NEGATIVE,
       width: w,
       height: h,
       seed,
+      model: model || '',
+      style: style || '',
+      guidanceScale,
+      upscale,
+      upscaleModel,
+      numImages,
+      returnAll,
       signal,
-    });
-  }
-  if (provider === 'perchance2') {
-    return generatePerchance2({
-      prompt,
-      negativePrompt: negativePrompt ?? DEFAULT_NEGATIVE,
-      width: w,
-      height: h,
-      seed,
-      model,
-      style,
-      signal,
-    });
+      onEvent,
+    };
+    if (isRelayActive()) return generateViaRelay({ provider, ...args });
+    if (provider === 'perchance1') return generatePerchance1(args);
+    return generatePerchance2(args);
   }
   if (provider === 'pollinations') {
     const s = seed || Math.floor(Math.random() * 1e9);

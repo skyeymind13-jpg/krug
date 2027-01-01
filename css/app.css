@@ -1,4 +1,4 @@
-/* Круг — спокойная тёмная тема */
+/* SamsaraRPG — спокойная тёмная тема */
 :root {
   --bg: #0e1014;
   --bg-soft: #11151c;
@@ -544,6 +544,8 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
 .draft-actions { margin-top: 8px; }
 .it-result { margin-top: 14px; }
 .it-result img { max-width: 100%; max-height: 70vh; border-radius: 12px; border: 1px solid var(--line); display: block; }
+.it-imgs { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.it-imgs.multi img { width: 100%; max-height: 45vh; object-fit: contain; }
 .it-meta { margin-top: 8px; color: var(--muted); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
 .it-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
 .it-hist { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin-top: 12px; }
@@ -711,3 +713,95 @@ input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px;
   border-radius: 9px; text-align: left;
 }
 .side-backup:hover { background: rgba(226, 181, 102, 0.12); }
+
+/* ---------- окно проверки Perchance ---------- */
+.pch-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px;
+  background: rgba(4, 6, 10, 0.78);
+  transition: opacity 0.15s;
+}
+.pch-overlay.pch-hidden {
+  opacity: 0; pointer-events: none; z-index: -1;
+}
+.pch-card {
+  width: min(900px, 100%);
+  height: min(88vh, 900px);
+  max-height: calc(100dvh - 24px);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.5);
+}
+.pch-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.pch-head b { font-size: 14px; }
+.pch-hint {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.pch-host { flex: 1; min-height: 0; background: #fff; }
+.pch-host iframe { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+.pch-overlay.pch-min {
+  background: transparent;
+  pointer-events: none;
+}
+.pch-min .pch-card { opacity: 0; pointer-events: none; }
+.pch-reopen {
+  display: none;
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 1001;
+  pointer-events: auto;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 13px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+}
+.pch-min .pch-reopen { display: inline-flex; }
+
+/* ---------- посредник (ПК) ---------- */
+.relay-code {
+  font-family: var(--mono);
+  font-size: 24px;
+  letter-spacing: 2px;
+  padding: 8px 12px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  user-select: all;
+}
+.relay-status {
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.relay-status.ok { border-color: rgba(111, 207, 151, 0.4); color: var(--ok); }
+.relay-status.err { border-color: rgba(229, 127, 127, 0.4); color: var(--err); }
+.relay-log {
+  white-space: pre-line;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}

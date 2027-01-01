@@ -7,6 +7,7 @@ import { renderBlocks, renderNotebooks, renderNotebook } from './views/library.j
 import { renderChainEditor } from './views/chains.js';
 import { renderScriptwriter } from './views/scriptwriter.js';
 import { renderImageTest } from './views/imgtest.js';
+import { renderRelay } from './views/relay.js';
 import { icon, toast } from './ui.js';
 import { esc } from './util.js';
 
@@ -19,7 +20,7 @@ function welcome() {
   <div class="welcome">
     <div class="welcome-inner">
       <div class="welcome-mark">${icon('chat', 30)}</div>
-      <h1>Круг</h1>
+      <h1>SamsaraRPG</h1>
       <p class="welcome-lead">Личный чат с ИИ: несколько моделей, библиотека блоков, блокноты и цепочки шагов. Всё хранится только на этом устройстве.</p>
       ${!hasKey ? `<div class="notice warn">${icon('key', 16)}<div>Пока не добавлен ключ доступа. Без него ИИ не ответит. <button class="link" id="w-go">Добавить ключ</button></div></div>` : ''}
       <div class="welcome-actions">
@@ -56,16 +57,18 @@ async function route(r) {
     if (head === 'chain' && arg) return await renderChainEditor(view, arg);
     if (head === 'scriptwriter' && arg) return await renderScriptwriter(view, arg);
     if (head === 'imgtest') return await renderImageTest(view);
+    if (head === 'relay') return await renderRelay(view);
     welcome();
   } catch (e) {
     console.error(e);
     view.innerHTML = `<div class="empty"><h2>Что-то пошло не так</h2><p class="muted">${esc(e.message || '')}</p><button class="btn" onclick="location.hash='/'">На главную</button></div>`;
   }
   const chatId = r.parts[0] === 'chat' ? r.parts[1] : null;
-  if (chatId) document.title = (S.chats.find((c) => c.id === chatId)?.title || 'Круг') + ' — Круг';
-  else if (r.parts[0] === 'scriptwriter') document.title = 'Сценарист — Круг';
-  else if (r.parts[0] === 'imgtest') document.title = 'Тест картинок — Круг';
-  else document.title = 'Круг';
+  if (chatId) document.title = (S.chats.find((c) => c.id === chatId)?.title || 'SamsaraRPG') + ' — SamsaraRPG';
+  else if (r.parts[0] === 'scriptwriter') document.title = 'Сценарист — SamsaraRPG';
+  else if (r.parts[0] === 'imgtest') document.title = 'Тест картинок — SamsaraRPG';
+  else if (r.parts[0] === 'relay') document.title = 'Посредник (ПК) — SamsaraRPG';
+  else document.title = 'SamsaraRPG';
 }
 
 function initDrawer() {
@@ -80,7 +83,7 @@ function storageFail(e) {
   <div class="welcome"><div class="welcome-inner">
     <div class="welcome-mark">${icon('alert', 26)}</div>
     <h1>Нужен обычный браузер</h1>
-    <p class="welcome-lead">Похоже, приложение открыто в предпросмотре внутри чата. Там браузер запрещает сохранять данные, а «Кругу» без этого нельзя.</p>
+    <p class="welcome-lead">Похоже, приложение открыто в предпросмотре внутри чата. Там браузер запрещает сохранять данные, а SamsaraRPG без этого нельзя.</p>
     <p class="welcome-lead">Откройте его по обычной ссылке (после публикации) или запустите локально — тогда всё заработает.</p>
     <p class="muted small">Техническая причина: ${esc(e?.message || 'хранилище недоступно')}</p>
   </div></div>`;

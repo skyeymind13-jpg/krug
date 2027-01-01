@@ -1,4 +1,4 @@
-const VERSION = 'krug-v1.5.0';
+const VERSION = 'krug-v1.6.0';
 const SHELL = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const SHELL = [
   './js/providers.js',
   './js/prompts.js',
   './js/perchance.js',
+  './js/relay.js',
   './js/codes.js',
   './js/templates.js',
   './js/chain.js',
@@ -25,6 +26,7 @@ const SHELL = [
   './js/views/chains.js',
   './js/views/scriptwriter.js',
   './js/views/imgtest.js',
+  './js/views/relay.js',
   './vendor/marked.min.js',
   './vendor/purify.min.js',
   './vendor/highlight.min.js',

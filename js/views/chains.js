@@ -23,6 +23,15 @@ import { icon, toast, openModal, confirmDlg, promptDlg } from '../ui.js';
 import { esc, clone, uid } from '../util.js';
 import { navigate } from '../router.js';
 import { digits2, nextCode, normCode, parseCodeList, codeLabel } from '../codes.js';
+import {
+  PERCHANCE2_MODELS,
+  PERCHANCE2_PAGE,
+  PERCHANCE2_STYLES,
+  PERCHANCE2_UPSCALE_MODELS,
+  PERCHANCE2_UPSCALE_MODEL_LABELS,
+  checkPerchance2,
+  openPerchance2Tab,
+} from '../perchance.js';
 
 let chain = null;
 let chatId = null;
@@ -1001,9 +1010,15 @@ function renderVisualizerBox(root) {
               : r.provider === 'perchance2'
                 ? 'sir-image-fast / sir-image-full'
                 : 'модель (необязательно)';
+      const modelControl =
+        r.provider === 'perchance2'
+          ? `<select class="input mono viz-model" data-viz-model data-viz-kind="image" data-viz-id="${esc(r.id)}" aria-label="Модель для ${esc(label)}">
+              ${PERCHANCE2_MODELS.map((m) => `<option value="${esc(m)}" ${(r.model || 'sir-image-fast') === m ? 'selected' : ''}>${esc(m)}</option>`).join('')}
+            </select>`
+          : `<input class="input mono viz-model" data-viz-model data-viz-kind="image" data-viz-id="${esc(r.id)}" value="${esc(r.model || '')}" placeholder="${placeholder}" aria-label="Модель для ${esc(label)}">`;
       return `<div class="viz-res-row">
         <label class="check viz-check"><input type="checkbox" data-viz-res data-viz-kind="image" data-viz-id="${esc(r.id)}" ${r.enabled ? 'checked' : ''}> ${esc(label)}</label>
-        <input class="input mono viz-model" data-viz-model data-viz-kind="image" data-viz-id="${esc(r.id)}" value="${esc(r.model || '')}" placeholder="${placeholder}" aria-label="Модель для ${esc(label)}">
+        ${modelControl}
         <button class="mini-btn" data-viz-move="up" data-viz-kind="image" data-viz-id="${esc(r.id)}" title="Выше">${icon('up', 14)}</button>
         <button class="mini-btn" data-viz-move="down" data-viz-kind="image" data-viz-id="${esc(r.id)}" title="Ниже">${icon('down', 14)}</button>
       </div>`;
@@ -1015,7 +1030,7 @@ function renderVisualizerBox(root) {
       <h2>${icon('image', 18)} Визуализатор</h2>
       <label class="check viz-enabled"><input type="checkbox" id="viz-enabled" ${cfg.enabled ? 'checked' : ''}> Включён для цепочки</label>
     </div>
-    <p class="muted small">После ответа последнего ИИ-шага визуализатор сам определит 1–4 сцены, составит промты и нарисует картинки. Картинки никогда не отправляются ИИ и не проверяются им. Художники перебираются сверху вниз; по умолчанию сначала Perchance 1, потом Perchance 2, потом Pollinations и AI Horde. Отказ отдельного художника внутри прохода не останавливает перебор: Pollinations всё равно попробуется. Если не ответил весь список, визуализатор ждёт 60 секунд и повторяет проход; после двух таких неудач подряд приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные.</p>
+    <p class="muted small">После ответа последнего ИИ-шага визуализатор сам определит 1–4 сцены, составит промты и нарисует картинки. Картинки никогда не отправляются ИИ и не проверяются им. Художники перебираются сверху вниз; по умолчанию сначала Perchance 2, потом Pollinations, AI Horde и Perchance 1 (выключен). Каждый художник получает две попытки: если первая не удалась, визуализатор ждёт 60 секунд и пробует его же ещё раз; после второго отказа переходит к следующему. Первый ответивший художник рисует и остальные кадры. Если весь список не ответил по два раза — приходит ответ с уже готовыми кадрами или только текст. Портретные кадры вертикальные, общие планы — горизонтальные.</p>
 
     <div class="field">
       <label>Шаблон визуализатора</label>
@@ -1044,16 +1059,43 @@ function renderVisualizerBox(root) {
         <label>Промт составления промта для художника</label>
         <textarea class="input" data-viz-field="imagePrompt" rows="10">${esc(cfg.imagePrompt)}</textarea>
       </div>
+    </details>
+
+    <details class="adv" ${cfg.enabled ? 'open' : ''}>
+      <summary>Параметры Perchance 2 (api-gen)</summary>
       <div class="field">
         <label>Негативный промт для Perchance 1 и 2</label>
         <textarea class="input" data-viz-field="perchanceNegativePrompt" rows="3" placeholder="blurry, low quality, text, watermark">${esc(cfg.perchanceNegativePrompt)}</textarea>
         <div class="field-hint">По умолчанию здесь нет NSFW и nudity — только blurry, low quality, text, watermark. Можно изменить или оставить пустым.</div>
       </div>
       <div class="field">
-        <label>Стиль для Perchance 2 (api-gen, необязательно)</label>
-        <input class="input" data-viz-field="perchance2Style" value="${esc(cfg.perchance2Style || '')}" placeholder="например Photorealistic или Painted Anime">
-        <div class="field-hint">Название стиля из api-gen. У Perchance 1 выбора стиля нет; пустое поле — стиль по умолчанию.</div>
+        <label>Art Style (стиль Perchance 2, необязательно)</label>
+        <input class="input" data-viz-field="perchance2Style" list="viz-p2-styles" value="${esc(cfg.perchance2Style || '')}" placeholder="например Cinematic или Painted Anime">
+        <div class="field-hint">Название стиля из api-gen (79 вариантов — подсказываются при вводе). Пусто — без стиля: промт идёт как есть. У Perchance 1 выбора стиля нет.</div>
       </div>
+      <datalist id="viz-p2-styles">${PERCHANCE2_STYLES.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>
+      <div class="grid2">
+        <div class="field">
+          <label>Guidance scale</label>
+          <input class="input mono" type="number" min="1" max="30" step="1" data-viz-field="perchance2GuidanceScale" value="${esc(cfg.perchance2GuidanceScale)}">
+          <div class="field-hint">1–30, по умолчанию 7. Чем выше, тем строже модель следует промту.</div>
+        </div>
+        <div class="field">
+          <label>Upscale (увеличение)</label>
+          <select class="input" data-viz-field="perchance2Upscale">
+            <option value="off" ${cfg.perchance2Upscale === 'off' ? 'selected' : ''}>Off — выключен</option>
+            <option value="2" ${cfg.perchance2Upscale === '2' ? 'selected' : ''}>2× (AI)</option>
+            <option value="4" ${cfg.perchance2Upscale === '4' ? 'selected' : ''}>4× (AI)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Upscale model (модель увеличения)</label>
+          <select class="input" data-viz-field="perchance2UpscaleModel">
+            ${PERCHANCE2_UPSCALE_MODELS.map((m) => `<option value="${esc(m)}" ${cfg.perchance2UpscaleModel === m ? 'selected' : ''}>${esc(PERCHANCE2_UPSCALE_MODEL_LABELS[m] || m)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field-hint">Модель (sir-image-fast / sir-image-full) выбирается в строке «Perchance 2» в списке художников ниже. Формат кадра визуализатор задаёт сам (портрет или общий план), зерно — случайное на каждый кадр, картинка всегда одна на кадр. Shape, Seed и How many можно задать в «Тесте картинок».</div>
     </details>
 
     <div class="viz-block">
@@ -1064,15 +1106,18 @@ function renderVisualizerBox(root) {
 
     <div class="viz-block">
       <div class="viz-block-title">Художники (генераторы картинок)</div>
-      <div class="field-hint">Тоже перебираются сверху вниз. Perchance 1 и 2 работают через браузер: первый — через iframe, второй — через MQTT-мост (его страница открывается в скрытом iframe и должна оставаться открытой). Отказы отдельных художников не считаются двумя отказами подряд — попытка засчитывается, только когда не ответил весь список. Если не отмечен ни один художник, картинки не рисуются.</div>
+      <div class="field-hint">Тоже перебираются сверху вниз. Perchance 2 (api-gen) работает через отдельную вкладку: нажми «Открыть Perchance 2» ниже, оставь вкладку открытой и вернись в приложение. Perchance 1 пока не работает в приложении (Perchance запрещает встраивание) и оставлен в списке выключенным для будущих работ. Если в Настройках включён ПК-посредник, Perchance рисует компьютер. Если не отмечен ни один художник, картинки не рисуются.</div>
       <div class="viz-res-list">${imageRows}</div>
     </div>
 
     <div class="viz-block">
-      <div class="viz-block-title">Perchance и тест картинок</div>
-      <div class="field-hint">Perchance 1 (perchance-ai-api) и Perchance 2 (api-gen) — сторонние браузерные обёртки над плагином Perchance. Если проверка страницы не пройдена, они не ответят, и визуализатор перейдёт к следующему художнику. Для ручной проверки открой окно «Тест картинок»: там свой промт, негатив и формат.</div>
+      <div class="viz-block-title">Perchance 2 и тест картинок</div>
+      <div class="field-hint">Вкладку Perchance 2 нужно открыть один раз и оставить открытой (можно в фоне). Если она закрылась или заснула, Perchance 2 не ответит — открой её снова. В «Тесте картинок» есть все поля Perchance 2: промт, негатив, стиль, формат, seed, guidance scale, модель, апскейл и количество картинок.</div>
       <div class="row gap wrap" style="margin-top:8px">
+        <button class="btn btn-sm" id="viz-open-p2">${icon('link', 14)} Открыть Perchance 2</button>
+        <button class="btn btn-sm" id="viz-check-p2">${icon('refresh', 14)} Проверить связь с Perchance 2</button>
         <button class="btn btn-sm" id="viz-imgtest">${icon('image', 14)} Тест картинок</button>
+        <button class="btn btn-sm" id="viz-relay">${icon('link', 14)} Посредник (ПК)</button>
         <button class="btn btn-sm" id="viz-perchance">${icon('link', 14)} Открыть Perchance (ручной режим)</button>
       </div>
     </div>
@@ -1098,6 +1143,22 @@ function renderVisualizerBox(root) {
   };
   box.querySelector('#viz-perchance').onclick = () => window.open(PERCHANCE_URL, '_blank', 'noopener');
   box.querySelector('#viz-imgtest').onclick = () => navigate('/imgtest');
+  box.querySelector('#viz-relay').onclick = () => navigate('/relay');
+  box.querySelector('#viz-open-p2').onclick = () => {
+    if (!openPerchance2Tab()) {
+      toast('Браузер не дал открыть вкладку. Открой вручную: ' + PERCHANCE2_PAGE, 'warn');
+    }
+  };
+  box.querySelector('#viz-check-p2').onclick = async () => {
+    toast('Проверяю связь с Perchance 2…', 'info');
+    const ok = await checkPerchance2(10000);
+    toast(
+      ok
+        ? 'Perchance 2 на связи'
+        : 'Perchance 2 не отвечает. Открой вкладку Perchance 2 и оставь её открытой.',
+      ok ? 'ok' : 'warn'
+    );
+  };
   box.querySelector('#viz-tpl-select').onchange = (e) => {
     const value = e.target.value;
     e.target.value = '';
@@ -1114,7 +1175,7 @@ function renderVisualizerBox(root) {
   box.querySelector('#viz-save-tpl').onclick = async () => {
     const name = await promptDlg('Сохранить визуализатор как шаблон', {
       value: '',
-      hint: 'Сохранятся оба промта, порядок и выбор текстовых ресурсов и художников.',
+      hint: 'Сохранятся промты, параметры Perchance 2, порядок и выбор текстовых ресурсов и художников.',
     });
     if (name === null) return;
     const clean = name.trim();
@@ -1129,6 +1190,11 @@ function renderVisualizerBox(root) {
       name: clean,
       planPrompt: cfg.planPrompt,
       imagePrompt: cfg.imagePrompt,
+      perchanceNegativePrompt: cfg.perchanceNegativePrompt,
+      perchance2Style: cfg.perchance2Style,
+      perchance2GuidanceScale: cfg.perchance2GuidanceScale,
+      perchance2Upscale: cfg.perchance2Upscale,
+      perchance2UpscaleModel: cfg.perchance2UpscaleModel,
       textResources: clone(cfg.textResources),
       imageResources: clone(cfg.imageResources),
       user: true,
@@ -1139,7 +1205,13 @@ function renderVisualizerBox(root) {
   };
   box.querySelectorAll('[data-viz-field]').forEach((inp) => {
     inp.onchange = () => {
-      cfg[inp.dataset.vizField] = inp.value;
+      if (inp.dataset.vizField === 'perchance2GuidanceScale') {
+        const n = Number(inp.value);
+        cfg.perchance2GuidanceScale = Number.isFinite(n) ? Math.max(1, Math.min(30, Math.round(n))) : 7;
+        inp.value = String(cfg.perchance2GuidanceScale);
+      } else {
+        cfg[inp.dataset.vizField] = inp.value;
+      }
       saveBox();
     };
   });

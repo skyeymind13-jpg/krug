@@ -1,8 +1,10 @@
 // Perchance 1 (perchance-ai-api) — браузерная обёртка вокруг официального
-// text-to-image-plugin: страница генератора грузится в скрытом iframe и
-// присылает результат через postMessage. Perchance 2 (api-gen) — страница
-// с MQTT-мостом: её скрытый iframe держит соединение с публичным брокером,
-// а мы отправляем JSON-запрос и получаем URL готовой картинки.
+// text-to-image-plugin: страница генератора грузится в iframe и присылает
+// результат через postMessage. Perchance 2 (api-gen) — страница с MQTT-мостом:
+// её нужно открыть в ОТДЕЛЬНОЙ вкладке (Perchance запрещает встраивать свои
+// служебные окна проверки на чужие сайты, CSP frame-ancestors). Приложение
+// подключается к тому же публичному брокеру, отправляет JSON-запрос и получает
+// URL готовой картинки; вкладка Perchance 2 при этом остаётся открытой.
 import { uid } from './util.js';
 
 export const PERCHANCE1_URL = 'https://a485ca10d45752b37a2b42b5434df493.perchance.org/perchance-ai-api';
@@ -12,6 +14,99 @@ export const PERCHANCE2_PAGE = 'https://perchance.org/perchance-image-api';
 // Негатив по умолчанию — без NSFW/nudity: они избыточно режут взрослые кадры.
 export const DEFAULT_NEGATIVE = 'blurry, low quality, text, watermark';
 
+// Значения из формы api-gen (список стилей — из выпадающего списка страницы).
+export const PERCHANCE2_STYLES = [
+  'Painted Anime',
+  'Casual Photo',
+  'Cinematic',
+  'Digital Painting',
+  'Concept Art',
+  '𝗡𝗼 𝘀𝘁𝘆𝗹𝗲',
+  '3D Disney Character',
+  '2D Disney Character',
+  'Disney Sketch',
+  'Concept Sketch',
+  'Painterly',
+  'Oil Painting',
+  'Oil Painting - Realism',
+  'Oil Painting - Old',
+  'Oil Painting - 70s Pulp',
+  'Professional Photo',
+  'Anime',
+  'Drawn Anime',
+  'Anime Screencap',
+  'Cute Anime',
+  'Soft Anime',
+  'Fantasy Painting',
+  'Fantasy Landscape',
+  'Fantasy Portrait',
+  'Studio Ghibli',
+  '50s Enamel Sign',
+  'Vintage Comic',
+  'Franco-Belgian Comic',
+  'Tintin Comic',
+  'Medieval',
+  'Pixel Art',
+  'Furry - Oil',
+  'Furry - Cinematic',
+  'Furry - Painted',
+  'Furry - Drawn',
+  'Cute Figurine',
+  '3D Emoji',
+  'Illustration',
+  'Cute Illustration',
+  'Flat Illustration',
+  'Watercolor',
+  '1990s Photo',
+  '1980s Photo',
+  '1970s Photo',
+  '1960s Photo',
+  '1950s Photo',
+  '1940s Photo',
+  '1930s Photo',
+  '1920s Photo',
+  'Vintage Pulp Art',
+  '50s Infomercial Anime',
+  '3D Pokemon',
+  'Painted Pokemon',
+  '2D Pokemon',
+  'Vintage Anime',
+  'Neon Vintage Anime',
+  'Manga',
+  'Fantasy World Map',
+  'Fantasy City Map',
+  'Old World Map',
+  '3D Isometric Icon',
+  'Flat Style Icon',
+  'Flat Style Logo',
+  'Game Art Icon',
+  'Digital Painting Icon',
+  'Concept Art Icon',
+  'Cute 3D Icon',
+  'Cute 3D Icon 𝗦𝗲𝘁',
+  'Crayon Drawing',
+  'Pencil',
+  'Tattoo Design',
+  'Waifu',
+  'YuGiOh Art',
+  'Traditional Japanese',
+  'Nihonga Painting',
+  'Claymation',
+  'Cartoon',
+  'Cursed Photo',
+  'MTG Card',
+];
+export const PERCHANCE2_MODELS = ['sir-image-fast', 'sir-image-full'];
+export const PERCHANCE2_UPSCALES = ['off', '2', '4'];
+export const PERCHANCE2_UPSCALE_MODELS = ['art', 'anime-hq', 'video', 'photo', 'photo-hq'];
+export const PERCHANCE2_UPSCALE_MODEL_LABELS = {
+  art: 'art — fast',
+  'anime-hq': 'anime — HQ',
+  video: 'video — tiny',
+  photo: 'photo — fast',
+  'photo-hq': 'photo — HQ',
+};
+
 const P2_TOKEN = 'y2ohi9ws70y5il8w';
 const P2_TOPIC_REQ = 'perchance/api/i4li6fels55eddocompw/req';
 const P2_TOPIC_RES = 'perchance/api/i4li6fels55eddocompw/res';
@@ -20,7 +115,125 @@ const P2_BROKERS = [
   'wss://broker.hivemq.com:8884/mqtt',
   'wss://test.mosquitto.org:8081/mqtt',
 ];
-const P2_CLIENT = 'krug-app';
+const P2_CLIENT = 'samsara-app';
+
+// У Perchance 1 (perchance-ai-api) проверка «я человек» показывается внутри
+// самой страницы. В скрытом iframe её не видно, поэтому на телефоне окно
+// .pch-overlay показывается автоматически. У Perchance 2 окна внутри
+// приложения больше нет: он открывается отдельной вкладкой (см. ниже).
+function isMobilePerchance() {
+  try {
+    const coarse = window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+    const narrow = window.innerWidth <= 1100;
+    return !!(coarse && narrow);
+  } catch {
+    return false;
+  }
+}
+
+const pchOverlays = new Map();
+let p1ShowOnNext = false;
+let p1ActiveFrame = null;
+let p2WorkerTab = null;
+
+function ensureOverlay(kind) {
+  if (pchOverlays.has(kind)) return pchOverlays.get(kind);
+  const el = document.createElement('div');
+  el.className = 'pch-overlay pch-hidden';
+  el.dataset.pchOverlay = kind;
+  const title = kind === 'perchance1' ? 'Perchance 1' : 'Perchance 2';
+  el.innerHTML = `<div class="pch-card">
+      <div class="pch-head">
+        <b>${title} — окно проверки</b>
+        <button type="button" class="btn btn-sm" data-pch-min>Свернуть</button>
+      </div>
+      <div class="pch-hint">Если появится проверка «я человек» — нажмите её. Окно закроется само, когда придёт картинка.</div>
+      <div class="pch-host" data-pch-host></div>
+    </div>
+    <button type="button" class="pch-reopen" data-pch-reopen>Показать окно Perchance 1</button>`;
+  (document.body || document.documentElement).appendChild(el);
+  const state = {
+    el,
+    host: el.querySelector('[data-pch-host]'),
+    kind,
+    visible: false,
+    minimized: false,
+  };
+  el.querySelector('[data-pch-min]').addEventListener('click', () => {
+    state.minimized = true;
+    state.visible = true;
+    el.classList.remove('pch-hidden', 'pch-show');
+    el.classList.add('pch-min');
+  });
+  el.querySelector('[data-pch-reopen]').addEventListener('click', () => {
+    state.minimized = false;
+    state.visible = true;
+    el.classList.remove('pch-hidden', 'pch-min');
+    el.classList.add('pch-show');
+  });
+  pchOverlays.set(kind, state);
+  return state;
+}
+
+function showOverlay(state) {
+  state.visible = true;
+  state.minimized = false;
+  state.el.classList.remove('pch-hidden', 'pch-min');
+  state.el.classList.add('pch-show');
+}
+
+function hideOverlay(state) {
+  state.visible = false;
+  state.minimized = false;
+  state.el.classList.remove('pch-show', 'pch-min');
+  state.el.classList.add('pch-hidden');
+}
+
+function makeFrame(src) {
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  frame.style.cssText = 'width:100%;height:100%;border:0;background:#fff;';
+  frame.src = src;
+  return frame;
+}
+
+// Perchance 2 открывается в отдельной вкладке: её страница сама держит
+// MQTT-мост, а приложение общается с ней через брокер. Имя вкладки постоянное,
+// поэтому повторное нажатие кнопки переиспользует уже открытую вкладку.
+export function openPerchance2Tab() {
+  try {
+    if (p2WorkerTab && !p2WorkerTab.closed) {
+      p2WorkerTab.focus();
+      return true;
+    }
+  } catch {}
+  try {
+    p2WorkerTab = window.open(PERCHANCE2_PAGE, 'samsara_perchance2');
+    return !!p2WorkerTab;
+  } catch {
+    return false;
+  }
+}
+
+export function isPerchance2TabOpen() {
+  try {
+    return !!(p2WorkerTab && !p2WorkerTab.closed);
+  } catch {
+    return false;
+  }
+}
+
+// Показать окно проверки Perchance 1 (у Perchance 2 окна внутри приложения
+// больше нет — он работает в отдельной вкладке). Если сейчас нет активной
+// страницы Perchance 1, возвращает false.
+export function revealPerchanceWindow(provider) {
+  if (provider && provider !== 'perchance1') return false;
+  const state = pchOverlays.get('perchance1');
+  if (!state || !p1ActiveFrame) return false;
+  showOverlay(state);
+  return true;
+}
 
 function abortError() {
   return Object.assign(new Error('Aborted'), { name: 'AbortError' });
@@ -75,9 +288,13 @@ export function generatePerchance1({
   height = 1536,
   seed,
   guidanceScale = 7,
-  timeoutMs = 30000,
+  timeoutMs,
   signal,
 } = {}) {
+  if (signal?.aborted) return Promise.reject(abortError());
+  const show = isMobilePerchance() || p1ShowOnNext;
+  const overlay = ensureOverlay('perchance1');
+  if (show) showOverlay(overlay);
   const id = uid('p1_');
   const p = new URLSearchParams({
     prompt: String(prompt || ''),
@@ -90,13 +307,9 @@ export function generatePerchance1({
   if (Number.isFinite(Number(seed))) p.set('seed', String(Math.trunc(Number(seed))));
 
   return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(abortError());
-    const frame = document.createElement('iframe');
-    frame.setAttribute('aria-hidden', 'true');
-    frame.tabIndex = -1;
-    frame.style.cssText =
-      'position:fixed;left:0;top:0;width:360px;height:260px;border:0;opacity:0;pointer-events:none;z-index:-1;';
-    frame.src = PERCHANCE1_URL + '?' + p.toString();
+    const frame = makeFrame(PERCHANCE1_URL + '?' + p.toString());
+    p1ActiveFrame = frame;
+    overlay.host.appendChild(frame);
 
     let done = false;
     const finish = (fn, val) => {
@@ -105,18 +318,25 @@ export function generatePerchance1({
       clearTimeout(timer);
       window.removeEventListener('message', onMsg);
       signal?.removeEventListener('abort', onAbort);
+      if (p1ActiveFrame === frame) p1ActiveFrame = null;
       frame.remove();
+      if (!overlay.host.children.length) hideOverlay(overlay);
       fn(val);
     };
+    const effectiveTimeout = timeoutMs ?? (show ? 60000 : 30000);
     const timer = setTimeout(
-      () =>
+      () => {
+        p1ShowOnNext = true;
         finish(
           reject,
           new Error(
-            'Perchance 1 не ответил за ' + Math.round(timeoutMs / 1000) + ' с (возможно, не прошла проверка страницы).'
+            'Perchance 1 не ответил за ' +
+              Math.round(effectiveTimeout / 1000) +
+              ' с (возможно, не прошла проверка страницы).'
           )
-        ),
-      timeoutMs
+        );
+      },
+      effectiveTimeout
     );
     const onAbort = () => finish(reject, abortError());
     const onMsg = async (e) => {
@@ -128,6 +348,7 @@ export function generatePerchance1({
       try {
         const res = await fetch(r.url, { signal });
         if (!res.ok) throw new Error('HTTP ' + res.status);
+        p1ShowOnNext = false;
         finish(resolve, await res.blob());
       } catch (err) {
         finish(
@@ -140,28 +361,14 @@ export function generatePerchance1({
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     window.addEventListener('message', onMsg);
-    document.body.appendChild(frame);
   });
 }
 
 // ---------- Perchance 2: MQTT-мост api-gen ----------
 
-let p2Frame = null;
 let p2Client = null;
 let p2Connecting = null;
 const p2Pending = new Map();
-
-function ensurePerchance2Frame() {
-  if (p2Frame && document.body.contains(p2Frame)) return p2Frame;
-  p2Frame = document.createElement('iframe');
-  p2Frame.setAttribute('aria-hidden', 'true');
-  p2Frame.tabIndex = -1;
-  p2Frame.style.cssText =
-    'position:fixed;left:0;top:0;width:360px;height:260px;border:0;opacity:0;pointer-events:none;z-index:-1;';
-  p2Frame.src = PERCHANCE2_URL;
-  document.body.appendChild(p2Frame);
-  return p2Frame;
-}
 
 function p2OnMessage(msg) {
   if (!msg || typeof msg !== 'object' || !msg.id) return;
@@ -183,7 +390,7 @@ function p2Connect() {
       const url = P2_BROKERS[idx++];
       let settled = false;
       const c = mq.connect(url, {
-        clientId: 'krug_' + Math.random().toString(36).slice(2, 12),
+        clientId: 'samsara_' + Math.random().toString(36).slice(2, 12),
         clean: true,
         connectTimeout: 7000,
         reconnectPeriod: 0,
@@ -262,7 +469,7 @@ async function p2Ping(timeoutMs, signal) {
     try {
       c.publish(
         P2_TOPIC_REQ,
-        JSON.stringify({ id, token: P2_TOKEN, client: P2_CLIENT, name: 'Круг', type: 'ping' }),
+        JSON.stringify({ id, token: P2_TOKEN, client: P2_CLIENT, name: 'SamsaraRPG', type: 'ping' }),
         { qos: 0 },
         (err) => {
           if (err) finish(false);
@@ -275,7 +482,6 @@ async function p2Ping(timeoutMs, signal) {
 }
 
 async function waitPerchance2Bridge(timeoutMs, signal) {
-  ensurePerchance2Frame();
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (signal?.aborted) throw abortError();
@@ -325,14 +531,16 @@ function p2Request(payload, timeoutMs, signal, onEvent) {
         return;
       }
       if (msg.type === 'image' && msg.url) {
-        finish(resolve, msg);
+        chunks.push(msg);
         return;
       }
       if (msg.type === 'result') {
         if (Array.isArray(msg.images)) chunks.push(...msg.images);
         if (msg.complete === false) return;
-        const img = chunks.find((x) => x && x.url);
-        if (img) finish(resolve, img);
+        // Одинаковые URL могли прийти и в image, и в result — оставляем по одному.
+        const seen = new Set();
+        const imgs = chunks.filter((x) => x && x.url && !seen.has(x.url) && seen.add(x.url));
+        if (imgs.length) finish(resolve, imgs);
         else finish(reject, new Error('Perchance 2 не вернул картинку.'));
       }
     });
@@ -352,6 +560,17 @@ export function perchance2Shape(width, height) {
   return 'Square';
 }
 
+function clampGuidance(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return 7;
+  return Math.max(1, Math.min(30, Math.round(n)));
+}
+
+function normalizeUpscale(value) {
+  const v = String(value ?? '').trim().toLowerCase();
+  return v === '2' || v === '4' ? v : 'off';
+}
+
 export async function generatePerchance2({
   prompt,
   negativePrompt = DEFAULT_NEGATIVE,
@@ -361,30 +580,46 @@ export async function generatePerchance2({
   guidanceScale = 7,
   model = '',
   style = '',
+  upscale = 'off',
+  upscaleModel = 'art',
+  numImages = 1,
+  returnAll = false,
   timeoutMs = 60000,
-  bridgeTimeoutMs = 25000,
+  bridgeTimeoutMs,
   signal,
   onEvent,
 } = {}) {
-  ensurePerchance2Frame();
-  if (!(await waitPerchance2Bridge(bridgeTimeoutMs, signal))) {
+  // Вкладку-воркер открываем сразу, пока браузер ещё считает это действием
+  // пользователя (иначе всплывающее окно заблокируется). Если вкладка уже
+  // открыта нами — используем её; если её открыли вручную, пинг ниже всё равно
+  // найдёт мост.
+  const openedNow = !isPerchance2TabOpen() && openPerchance2Tab();
+  const knownTab = isPerchance2TabOpen();
+  const bridgeWait = bridgeTimeoutMs ?? (openedNow || knownTab ? 60000 : 6000);
+  const bridgeOk = await waitPerchance2Bridge(bridgeWait, signal);
+  if (!bridgeOk) {
     throw new Error(
-      'Perchance 2 не на связи. Откройте ' + PERCHANCE2_PAGE + ' в отдельной вкладке и попробуйте снова.'
+      'Perchance 2 не на связи. Открой Perchance 2 в отдельной вкладке (кнопка «Открыть Perchance 2» в настройках визуализатора или в «Тесте картинок») и оставь её открытой, затем попробуй снова.'
     );
   }
+  const modelName = PERCHANCE2_MODELS.includes(String(model || '').trim())
+    ? String(model).trim()
+    : 'sir-image-fast';
+  const up = normalizeUpscale(upscale);
+  const count = Math.max(1, Math.min(24, Math.trunc(Number(numImages) || 1)));
   const id = uid('p2_');
   const payload = {
     id,
     token: P2_TOKEN,
     client: P2_CLIENT,
-    name: 'Круг',
+    name: 'SamsaraRPG',
     type: 'generate',
     prompt: String(prompt || ''),
     negativePrompt: String(negativePrompt ?? ''),
     shape: perchance2Shape(width, height),
-    numImages: 1,
-    guidanceScale: Number.isFinite(Number(guidanceScale)) ? Number(guidanceScale) : 7,
-    model: String(model || '').trim() || 'sir-image-fast',
+    numImages: count,
+    guidanceScale: clampGuidance(guidanceScale),
+    model: modelName,
     verify: false,
     stream: false,
     progress: 'none',
@@ -393,15 +628,30 @@ export async function generatePerchance2({
   };
   if (Number.isFinite(Number(seed))) payload.seed = Math.trunc(Number(seed));
   if (String(style || '').trim()) payload.style = String(style).trim();
-  const img = await p2Request(payload, timeoutMs, signal, onEvent);
-  const res = await fetch(img.url, { signal });
-  if (!res.ok) throw new Error('Perchance 2: не удалось скачать картинку (HTTP ' + res.status + ').');
-  return await res.blob();
+  if (up === '2' || up === '4') {
+    payload.upscale = Number(up);
+    payload.upscaleModel = PERCHANCE2_UPSCALE_MODELS.includes(String(upscaleModel || '').trim())
+      ? String(upscaleModel).trim()
+      : 'art';
+  }
+  const effectiveTimeout = Math.max(
+    Number(timeoutMs) || 60000,
+    up === '4' ? 180000 : up === '2' ? 120000 : 0,
+    modelName === 'sir-image-full' ? 180000 : 0,
+    count > 1 ? 90000 + count * 15000 : 0
+  );
+  const imgs = await p2Request(payload, effectiveTimeout, signal, onEvent);
+  const blobs = [];
+  for (const img of imgs.slice(0, count)) {
+    const res = await fetch(img.url, { signal });
+    if (!res.ok) throw new Error('Perchance 2: не удалось скачать картинку (HTTP ' + res.status + ').');
+    blobs.push(await res.blob());
+  }
+  if (!blobs.length) throw new Error('Perchance 2 не вернул картинку.');
+  return returnAll ? blobs : blobs[0];
 }
 
 // Проверка связи с мостом Perchance 2 (для окна «Тест картинок»).
 export async function checkPerchance2(timeoutMs = 15000) {
-  ensurePerchance2Frame();
-  const ok = await waitPerchance2Bridge(timeoutMs);
-  return ok;
+  return await waitPerchance2Bridge(timeoutMs);
 }
